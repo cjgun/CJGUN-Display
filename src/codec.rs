@@ -35,6 +35,17 @@ impl Encoder {
         let path = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("CJGUN-Video.exe");
+        let result = Self::launch(&path, kind, fps, hw);
+        if result.is_ok() || !matches!(mode, OutputMode::Amd | OutputMode::Intel | OutputMode::Auto)
+        {
+            return result;
+        }
+        let Some(_hint) = crate::shell::GpuHint::integrated(&path) else {
+            return result;
+        };
+        Self::launch(&path, kind, fps, hw)
+    }
+    fn launch(path: &std::path::Path, kind: &str, fps: u32, hw: bool) -> Result<Self, String> {
         let mut child = Command::new(path)
             .args(["--stream", kind, &fps.to_string()])
             .creation_flags(0x08000000)

@@ -206,3 +206,80 @@ fn startup_uses_quoted_executable() {
     let cmd = String::from_utf16(&command().unwrap()).unwrap();
     assert!(cmd.starts_with('"') && cmd.ends_with("\" --tray\0"));
 }
+
+// Some hybrid drivers bind an MFT to the process default rather than the
+// enumerated adapter. Only supply a missing per-executable hint for a retry.
+// Never replace a user's preference or delete a value modified by another app.
+pub struct GpuHint {
+    key: Vec<u16>,
+    name: Vec<u16>,
+    value: Vec<u16>,
+    active: bool,
+}
+impl GpuHint {
+    pub fn integrated(file: &std::path::Path) -> Option<Self> {
+        if !file.is_absolute() || !file.is_file() {
+            return None;
+        }
+        let mut hint = Self {
+            active: false,
+            key: wide(r"Software\Microsoft\DirectX\UserGpuPreferences"),
+            name: wide(file),
+            value: wide("GpuPreference=1;"),
+        };
+        unsafe {
+            let mut size = 0;
+            if RegGetValueW(
+                HKEY_CURRENT_USER,
+                hint.key.as_ptr(),
+                hint.name.as_ptr(),
+                RRF_RT_ANY,
+                null_mut(),
+                null_mut(),
+                &mut size,
+            ) != ERROR_FILE_NOT_FOUND
+            {
+                return None;
+            }
+            if RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                hint.key.as_ptr(),
+                hint.name.as_ptr(),
+                REG_SZ,
+                hint.value.as_ptr().cast(),
+                (hint.value.len() * 2) as u32,
+            ) != ERROR_SUCCESS
+            {
+                return None;
+            }
+        }
+        hint.active = true;
+        Some(hint)
+    }
+}
+impl Drop for GpuHint {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let expected = &self.value;
+        let mut current = [0u16; 64];
+        let mut len = std::mem::size_of_val(&current) as u32;
+        unsafe {
+            if RegGetValueW(
+                HKEY_CURRENT_USER,
+                self.key.as_ptr(),
+                self.name.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                current.as_mut_ptr().cast(),
+                &mut len,
+            ) == ERROR_SUCCESS
+                && len as usize == expected.len() * 2
+                && current.starts_with(expected)
+            {
+                RegDeleteKeyValueW(HKEY_CURRENT_USER, self.key.as_ptr(), self.name.as_ptr());
+            }
+        }
+    }
+}

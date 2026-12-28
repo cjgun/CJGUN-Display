@@ -23,7 +23,7 @@ use tao::{
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     window::{Window, WindowBuilder},
 };
-use wry::{WebContext, WebView, WebViewBuilder};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
@@ -660,6 +660,7 @@ fn open(
 ) -> (WebView, WebContext) {
     let mut ctx = WebContext::new(Some(profile));
     let web=WebViewBuilder::with_web_context(&mut ctx)
+        .with_additional_browser_args("--disable-gpu --disable-software-rasterizer --disable-background-networking --disable-extensions")
         .with_custom_protocol("display".into(),move |_,req|{
             let (mut status,mut mime,mut body)=(200,"text/html; charset=utf-8",Cow::<[u8]>::Borrowed(include_bytes!("../ui/index.html")));
             match req.uri().path(){

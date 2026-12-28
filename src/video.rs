@@ -140,3 +140,110 @@ fn full_native_frame() {
     assert!(dst[..WIDTH * HEIGHT].iter().all(|&y| y == 0));
     assert!(dst[WIDTH * HEIGHT..].iter().all(|&c| c == 128));
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires Intel renderD128, ffmpeg h264_vaapi and ffprobe"]
+fn intel_vaapi() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        time::Instant,
+    };
+    let read = |key| {
+        std::fs::read_to_string(format!("/sys/class/drm/renderD128/device/{key}"))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(read("vendor"), "0x8086");
+    let mut scene = crate::Engine::new(crate::builtin(0, false).unwrap()).unwrap();
+    let ink = scene.foreground(0);
+    let mut buffer = vec![0u8; BYTES];
+    let start = Instant::now();
+    // Decode in a separate process. Pipe the stream directly, with no files on disk.
+    let mut encoder = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-vaapi_device",
+            "/dev/dri/renderD128",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "nv12",
+            "-video_size",
+            "480x1920",
+            "-framerate",
+            "30",
+            "-i",
+            "pipe:0",
+            "-an",
+            "-vf",
+            "hwupload",
+            "-c:v",
+            "h264_vaapi",
+            "-profile:v",
+            "constrained_baseline",
+            "-b:v",
+            "4M",
+            "-bf",
+            "0",
+            "-g",
+            "30",
+            "-f",
+            "h264",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let check = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,width,height,nb_read_frames",
+            "-of",
+            "csv=p=0",
+            "pipe:0",
+        ])
+        .stdin(encoder.stdout.take().unwrap())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = encoder.stdin.take().unwrap();
+    for frame in 0..120 {
+        let mut sample = crate::data::sample(frame / 8);
+        sample["time"] = serde_json::json!(format!("12:42:{:02}", 18 + frame / 30));
+        scene.contour(frame as f32 / 30.);
+        scene.overlay(&ink);
+        scene.paint_sample(&sample, frame % 8 == 0, (frame % 8) as f32 / 8.);
+        scene.prepare(false);
+        nv12(scene.screen_rgba(), &mut buffer, WIDTH);
+        input.write_all(&buffer).unwrap();
+    }
+    drop(input);
+    assert!(encoder.wait().unwrap().success());
+    let result = check.wait_with_output().unwrap();
+    assert!(
+        result.status.success() && result.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let stream = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(stream.trim(), "h264,480,1920,120");
+    println!(
+        "Intel {} {} elapsed={:?}",
+        read("device"),
+        stream.trim(),
+        start.elapsed()
+    );
+}

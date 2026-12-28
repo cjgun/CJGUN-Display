@@ -434,15 +434,28 @@ unsafe fn probe(args: &[std::ffi::OsString]) -> Result<()> {
             continue;
         }
         let kind = if hw { "gpu" } else { "cpu" };
-        let count = match encoders(hw) {
-            Ok(list) => list.len(),
+        let devices = match encoders(hw) {
+            Ok(list) => list.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
             Err(e) => {
                 eprintln!("enumerate hardware={hw} {e}");
                 continue;
             }
         };
-        for index in 0..count {
-            match isolated(kind, index, out, Duration::from_secs(12)) {
+        for (index, id) in devices.iter().enumerate() {
+            let attempt = || isolated(kind, index, out, Duration::from_secs(12));
+            let mut trial = attempt();
+            if trial.is_err() && matches!(id.vendor, 0x1002 | 0x8086) {
+                if let Some(_hint) = crate::shell::GpuHint::integrated(&std::env::current_exe()?) {
+                    trial = attempt().and_then(|t| {
+                        if t.name == id.title() {
+                            Ok(t)
+                        } else {
+                            Err("adapter changed during retry".into())
+                        }
+                    });
+                }
+            }
+            match trial {
                 Ok(result) => {
                     println!("{kind}-{index} {}", serde_json::to_string(&result)?);
                     results.push(result)
