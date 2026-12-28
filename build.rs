@@ -10,8 +10,8 @@ fn main() {
         path.join("app.rc"),
         r#"1 ICON "display.ico"
 1 VERSIONINFO
-FILEVERSION 0,1,0,1
-PRODUCTVERSION 0,1,0,1
+FILEVERSION 0,1,0,2
+PRODUCTVERSION 0,1,0,2
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -21,9 +21,9 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "CJGUN"
    VALUE "FileDescription", "CJGUN Display"
-   VALUE "FileVersion", "0.1.0-alpha.1"
+   VALUE "FileVersion", "0.1.0-alpha.2"
    VALUE "ProductName", "CJGUN Display"
-   VALUE "ProductVersion", "0.1.0-alpha.1"
+   VALUE "ProductVersion", "0.1.0-alpha.2"
   END
  END
  BLOCK "VarFileInfo"

@@ -293,7 +293,7 @@ pub fn run() {
         .map(|m| m.size().to_logical::<f64>(m.scale_factor()))
         .unwrap_or(tao::dpi::LogicalSize::new(1360., 800.));
     let window = WindowBuilder::new()
-        .with_title("CJGUN Display   /   0.1.0 alpha 1")
+        .with_title("CJGUN Display   /   0.1.0 alpha 2")
         .with_theme(Some(tao::window::Theme::Dark))
         .with_inner_size(tao::dpi::LogicalSize::new(
             (area.width - 56.).clamp(780., 1220.),

@@ -7,10 +7,11 @@ rustup target add x86_64-pc-windows-gnu
 cargo fmt --check
 cargo test --release --locked
 cargo build --release --locked
-cargo build --release --locked --target x86_64-pc-windows-gnu
-cargo test --release --locked --target x86_64-pc-windows-gnu --no-run
+bash tools/build-windows.sh
 cargo run --release --locked -- --bench
 ```
+
+Для Windows используйте tools/build-windows.sh из корня проекта в Linux x86_64 с MinGW, Bash и rust-lld из комплекта Rust. В alpha.1 компоновщик добавил HIGHLOW к смещениям локальных данных потока (TLS). При смене базового адреса EXE на Windows 11 приложение падало до main. Скрипт выбирает LLD, сохраняет ASLR и проверяет итоговый файл через tools/check-windows.sh. Запустите собранный тестовый EXE на Windows рядом с WebView2Loader.dll. Перед выпуском отдельно проверьте видимость окна и кнопок.
 
 В папку выпуска положить бинарник cjgun-display.exe под именем CJGUN-Display.exe, x64 WebView2Loader.dll из Microsoft.Web.WebView2 1.0.2592.51, themes, README, CREDITS и notices с OFL. Не смешивать x86, x64 и ARM64.
 
