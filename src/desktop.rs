@@ -51,8 +51,9 @@ type Shared = Arc<Mutex<Preview>>;
 
 fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared) {
     let mut system = data::System::default();
-    let mut engine = Engine::new(SCENES[0]).unwrap();
-    let (mut current, mut flip, mut interval, mut brightness) = (0usize, false, 1000u64, 40u8);
+    let mut current = 2usize; // Пульсар, 480 x 1920
+    let mut engine = Engine::new(SCENES[current]).unwrap();
+    let (mut flip, mut interval, mut brightness) = (false, 1000u64, 40u8);
     let mut visible = true;
     let (mut vendor, mut count) = (panel::vendor_running(), panel::count().ok());
     let mut stream: Option<Panel> = None;
@@ -293,7 +294,7 @@ pub fn run() {
         .map(|m| m.size().to_logical::<f64>(m.scale_factor()))
         .unwrap_or(tao::dpi::LogicalSize::new(1360., 800.));
     let window = WindowBuilder::new()
-        .with_title("CJGUN Display   /   0.1.0 alpha 2")
+        .with_title("CJGUN Display   /   0.1.0 alpha 3")
         .with_theme(Some(tao::window::Theme::Dark))
         .with_inner_size(tao::dpi::LogicalSize::new(
             (area.width - 56.).clamp(780., 1220.),

@@ -332,6 +332,11 @@ fn orientation() {
     assert_eq!(out[out.len() - 4], 77);
     rotate(&src, &mut out, true, true);
     assert_eq!(out[0], 77);
+    rotate(&src, &mut out, false, false);
+    assert_eq!(src, out);
+    rotate(&src, &mut out, false, true);
+    assert_eq!(out[out.len() - 4], 42);
+    assert_eq!(out[out.len() - 1920 * 4], 77);
 }
 
 #[test]

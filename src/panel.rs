@@ -4,10 +4,10 @@ use crate::theme::Result;
 use cbc::cipher::{block_padding::NoPadding, BlockEncryptMut, KeyIvInit};
 use chrono::{Local, Timelike};
 use nusb::{
-    transfer::{Buffer, Bulk, In, Out},
+    transfer::{Buffer, Bulk, In, Out, TransferError},
     Endpoint, MaybeFuture,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 pub const PNG_LIMIT: usize = 524288;
 pub const JPEG_LIMIT: usize = 1_000_000;
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -43,6 +43,60 @@ pub struct Panel {
 fn ok(a: &[u8], op: u8) -> bool {
     a.len() == 512 && a[0] == op && a[1] == 200
 }
+// The panel terminates each full 512-byte acknowledgement with a zero-length
+// USB packet. WinUSB may deliver it as a separate read, even after reopening.
+type ReadResult = std::result::Result<Buffer, TransferError>;
+const MAX_READS: usize = 32;
+
+fn drain_pending(mut read: impl FnMut(Duration) -> ReadResult) -> Result<()> {
+    for _ in 0..MAX_READS {
+        match read(Duration::from_millis(80)) {
+            Ok(_) => continue,
+            // nusb cancels the submitted transfer when its blocking timeout expires.
+            Err(TransferError::Cancelled) => return Ok(()),
+            Err(e) => return Err(format!("Ошибка чтения USB перед подключением ({e})")),
+        }
+    }
+    Err("Панель продолжает отправлять данные. Проверьте другие программы.".into())
+}
+
+fn await_reply(op: u8, mut read: impl FnMut(Duration) -> ReadResult) -> Result<()> {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut previous = None;
+    for _ in 0..MAX_READS {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let reply = match read(remaining) {
+            Ok(b) => b,
+            Err(TransferError::Cancelled) => break,
+            Err(e) => return Err(format!("Ошибка чтения USB для команды {op} ({e})")),
+        };
+        if reply.is_empty() {
+            continue;
+        }
+        if reply.len() != 512 {
+            return Err(format!(
+                "Команда {op}. Неполный ответ USB ({} байт)",
+                reply.len()
+            ));
+        }
+        if reply[0] != op {
+            previous = Some(reply[0]);
+            continue;
+        }
+        if !ok(&reply, op) {
+            return Err(format!("Панель отклонила команду {op}. Код {}", reply[1]));
+        }
+        return Ok(());
+    }
+    Err(match previous {
+        Some(id) => format!("Нет ответа на команду {op}. Получен ответ на команду {id}"),
+        None => format!("Нет ответа USB на команду {op}"),
+    })
+}
+
 impl Panel {
     pub fn open() -> Result<Self> {
         let mut dev = devices()?;
@@ -63,8 +117,15 @@ impl Panel {
             out: i.endpoint::<Bulk, Out>(1).map_err(|e| e.to_string())?,
             input: i.endpoint::<Bulk, In>(0x81).map_err(|e| e.to_string())?,
         };
+        drain_pending(|timeout| panel.read_packet(timeout))?;
         panel.command(10, [0; 4], &[])?;
+        std::thread::sleep(Duration::from_millis(200));
         Ok(panel)
+    }
+    fn read_packet(&mut self, timeout: Duration) -> ReadResult {
+        self.input
+            .transfer_blocking(Buffer::new(512), timeout)
+            .into_result()
     }
     fn command(&mut self, op: u8, arg: [u8; 4], payload: &[u8]) -> Result<()> {
         let now = Local::now();
@@ -78,15 +139,7 @@ impl Panel {
         if sent.actual_len != 512 + payload.len() {
             return Err("Кадр передан не полностью".into());
         }
-        let reply = self
-            .input
-            .transfer_blocking(Buffer::new(512), TIMEOUT)
-            .into_result()
-            .map_err(|e| format!("Нет ответа USB ({e})"))?;
-        if !ok(&reply, op) {
-            return Err(format!("Панель не подтвердила команду {op}"));
-        }
-        Ok(())
+        await_reply(op, |timeout| self.read_packet(timeout))
     }
     pub fn brightness(&mut self, pct: u8) -> Result<()> {
         self.command(14, [pct.clamp(1, 100), 0, 0, 0], &[])
@@ -160,4 +213,66 @@ fn matches_reference() {
     assert!(!ok(&a[..2], 102));
     a[1] = 0;
     assert!(!ok(&a, 102));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn packet(id: u8, status: u8) -> Buffer {
+        let mut bytes = vec![0u8; 512];
+        bytes[..2].copy_from_slice(&[id, status]);
+        bytes.into()
+    }
+    #[test]
+    fn replay_winusb_queue() {
+        let mut previous = [
+            Buffer::new(0),
+            packet(10, 200),
+            Buffer::new(0),
+            packet(14, 200),
+            Buffer::new(0),
+            packet(102, 200),
+            Buffer::new(0),
+        ]
+        .into_iter();
+        drain_pending(|_| previous.next().ok_or(TransferError::Cancelled)).unwrap();
+        assert_eq!(previous.len(), 0);
+        let mut replies = [
+            packet(10, 200),
+            Buffer::new(0),
+            packet(14, 200),
+            Buffer::new(0),
+            packet(102, 200),
+            Buffer::new(0),
+            packet(102, 200),
+        ]
+        .into_iter();
+        for op in [10, 14, 102, 102] {
+            await_reply(op, |_| replies.next().ok_or(TransferError::Cancelled)).unwrap();
+        }
+        assert_eq!(replies.len(), 0);
+    }
+    #[test]
+    fn skip_stale_but_never_confirm_wrong_command() {
+        let mut replies = [packet(10, 200), Buffer::new(0), packet(14, 200)].into_iter();
+        await_reply(14, |_| replies.next().ok_or(TransferError::Cancelled)).unwrap();
+        assert!(await_reply(14, |_| Ok(packet(10, 200))).is_err());
+        assert!(await_reply(14, |_| Ok(packet(14, 201)))
+            .unwrap_err()
+            .contains("201"));
+        assert!(await_reply(14, |_| Ok(vec![14u8, 200].into())).is_err());
+    }
+    #[test]
+    fn empty_reads_are_bounded_and_disconnects_are_errors() {
+        let mut count = 0;
+        assert!(await_reply(14, |_| {
+            count += 1;
+            Ok(Buffer::new(0))
+        })
+        .is_err());
+        assert_eq!(count, MAX_READS);
+        assert!(await_reply(10, |_| Err(TransferError::Cancelled)).is_err());
+        assert!(drain_pending(|_| Ok(Buffer::new(0))).is_err());
+        assert!(drain_pending(|_| Err(TransferError::Disconnected)).is_err());
+    }
 }

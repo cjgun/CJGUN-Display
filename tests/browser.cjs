@@ -7,7 +7,7 @@ const out=path.resolve(process.argv[2]);
  const p=await browser.newPage({viewport:{width:1220,height:800}});
  const errors=[];p.on('pageerror',e=>errors.push(String(e)));
  const app='http://display.localhost/';
- let state={seq:1,scene:0,w:1920,h:480,name:'Магма',ms:1000,brightness:40,flip:false,count:0,live:false,sent:0,note:'',format:'PNG',bytes:fs.statSync(out+"/magma-wire.png").size,us:Math.round(Number(process.env.FRAME_US||9000)),transfer:null,data:{cpu:61,memory:[37.5,96],gpu:{name:'RTX 5090',load:80,memory:[20,32],watts:376,temp:61,fan:47},down:133,up:34,time:'12:42:18'}};
+ let state={seq:1,scene:2,w:480,h:1920,name:'Пульсар',ms:1000,brightness:40,flip:false,count:0,live:false,sent:0,note:'',format:'PNG',bytes:fs.statSync(out+"/pulsar-wire.png").size,us:Math.round(Number(process.env.FRAME_US||9000)),transfer:null,data:{cpu:61,memory:[37.5,96],gpu:{name:'RTX 5090',load:80,memory:[20,32],watts:376,temp:61,fan:47},down:133,up:34,time:'12:42:18'}};
  let sent=[];
  const files=['magma','north','pulsar'];
  await p.exposeFunction('requestNative',async arg=>{
@@ -35,8 +35,11 @@ const out=path.resolve(process.argv[2]);
  await p.waitForFunction(()=>document.querySelector('#frame').naturalWidth===480);
  await p.evaluate(()=>document.fonts.ready);
  assert(await p.isDisabled('#start'));assert.deepEqual(sent,[]);
+ assert(await p.isVisible('#screen.vertical'));
+ assert(await p.isVisible('[data-id="2"].active'));
  await p.screenshot({path:out+'/display.png'});
  for(const tab of ['sensors','info','screen']){await p.click('[data-tab='+tab+']');assert(await p.isVisible('#'+tab))}
+ await p.click('[data-id="0"]');await p.waitForSelector('#screen:not(.vertical)');
  await p.click('[data-id="2"]');await p.waitForSelector('.vertical');
  await p.screenshot({path:out+'/vertical.png'});
  await p.click('[data-id="1"]'); await p.waitForSelector('[data-id="1"].active');

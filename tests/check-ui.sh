@@ -6,6 +6,6 @@ mkdir -p "$out"
 for name in magma north pulsar; do
     "$bin" --wire "themes/$name.cjtheme" "$out/$name-wire.png" > "$out/$name-stats.txt"
 done
-export FRAME_US="$(awk '{print $2}' "$out/magma-stats.txt")"
+export FRAME_US="$(awk '{print $2}' "$out/pulsar-stats.txt")"
 node tests/browser.cjs "$out"
 if test -n "${SITE:-}"; then "$bin" --render "$out/browser.cjtheme" "$out/browser.png"; fi
