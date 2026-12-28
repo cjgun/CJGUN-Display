@@ -10,6 +10,7 @@ use std::{
 pub struct Settings {
     pub video: crate::stream::Options,
     pub scene: usize,
+    pub package: Option<bool>,
     pub brightness: u8,
     pub interval: u64,
     pub flip: bool,
@@ -23,6 +24,7 @@ impl Default for Settings {
         Self {
             video: Default::default(),
             scene: 2,
+            package: None,
             brightness: 40,
             interval: 1000,
             flip: false,
@@ -48,9 +50,6 @@ pub(crate) fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() as u64 <= limit).then_some(bytes)
-}
-pub fn imported() -> Option<Vec<u8>> {
-    read(&directory()?.join("imported.cjtheme"), 6 * 1024 * 1024)
 }
 pub fn save(name: &str, bytes: &[u8]) -> io::Result<()> {
     let dir = directory().ok_or(io::ErrorKind::NotFound)?;
@@ -131,24 +130,87 @@ fn profile_round_trip() {
 }
 
 #[cfg(windows)]
-pub fn choose_movie() -> Result<bool, String> {
-    use std::{io::Read, os::windows::ffi::OsStringExt};
+pub fn choose_file(owner: isize, theme: bool, save: bool) -> Result<Option<PathBuf>, String> {
+    use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut name = vec![0u16; 32768];
-    let filter: Vec<_> = "MP4 (480x1920, 1920x480)\0*.mp4\0\0"
-        .encode_utf16()
-        .collect();
+    let filter: Vec<_> = if theme {
+        "CJGUN Display (*.cjtheme)\0*.cjtheme\0\0"
+    } else {
+        "MP4 (480x1920, 1920x480)\0*.mp4\0\0"
+    }
+    .encode_utf16()
+    .collect();
     let mut dlg: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     dlg.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     dlg.lpstrFile = name.as_mut_ptr();
     dlg.nMaxFile = name.len() as u32;
     dlg.lpstrFilter = filter.as_ptr();
-    dlg.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER;
-    if unsafe { GetOpenFileNameW(&mut dlg) } == 0 {
-        return Ok(false);
+    dlg.nFilterIndex = 1;
+    dlg.hwndOwner = owner as _;
+    let title: Vec<u16> = if save {
+        "Сохранить тему CJGUN Display v2\0"
+    } else if theme {
+        "Открыть тему CJGUN Display\0"
+    } else {
+        "Выбрать видеофон MP4\0"
+    }
+    .encode_utf16()
+    .collect();
+    dlg.lpstrTitle = title.as_ptr();
+    use std::os::windows::ffi::OsStrExt;
+    let initial = std::env::current_exe()
+        .ok()
+        .map(|p| p.with_file_name("themes"))
+        .filter(|p| p.is_dir())
+        .map(|p| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>());
+    if let Some(path) = initial.as_ref() {
+        dlg.lpstrInitialDir = path.as_ptr();
+    }
+
+    let ext: Vec<_> = "cjtheme\0".encode_utf16().collect();
+    if theme {
+        dlg.lpstrDefExt = ext.as_ptr();
+    }
+    dlg.Flags = OFN_NOCHANGEDIR
+        | OFN_PATHMUSTEXIST
+        | OFN_EXPLORER
+        | if save {
+            OFN_OVERWRITEPROMPT
+        } else {
+            OFN_FILEMUSTEXIST
+        };
+    if unsafe {
+        if save {
+            GetSaveFileNameW(&mut dlg)
+        } else {
+            GetOpenFileNameW(&mut dlg)
+        }
+    } == 0
+    {
+        return if unsafe { CommDlgExtendedError() } == 0 {
+            Ok(None)
+        } else {
+            Err("Ошибка диалога Windows".into())
+        };
     }
     let end = name.iter().position(|&n| n == 0).unwrap_or(name.len());
     let path = PathBuf::from(std::ffi::OsString::from_wide(&name[..end]));
+    if theme
+        && !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("cjtheme"))
+    {
+        return Err("Выберите файл .cjtheme".into());
+    }
+    Ok(Some(path))
+}
+#[cfg(windows)]
+pub fn choose_movie(owner: isize) -> Result<bool, String> {
+    use std::io::Read;
+    let Some(path) = choose_file(owner, false, false)? else {
+        return Ok(false);
+    };
     let mut src = fs::File::open(&path).map_err(|_| "Не удалось открыть MP4")?;
     let mut head = [0; 12];
     if !path

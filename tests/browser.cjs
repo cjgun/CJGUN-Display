@@ -19,7 +19,7 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  let revision=0;
 
  const files=['magma','north','pulsar','telemetry'];
- const framePath=()=>path.join(out,files[state.scene]+((state.scene<2)===(state.w>state.h)?'':state.w>state.h?'-landscape':'-portrait')+'-wire.png');
+ const framePath=()=>state.scene===4?path.join(out,'north-portrait-wire.png'):path.join(out,files[state.scene]+((state.scene<2)===(state.w>state.h)?'':state.w>state.h?'-landscape':'-portrait')+'-wire.png');
  await p.exposeFunction('requestNative',async arg=>{
   const m=JSON.parse(arg);sent.push(m.cmd);
   switch(m.cmd){
@@ -46,7 +46,7 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
    case 'start':state.live=true;break;
    case 'stop':state.live=false;break;
    case 'flip':state.flip=!state.flip;break;
-   case 'import':assert.equal(m.file,fs.readFileSync('themes/north.cjtheme').toString('base64'));break;
+   case 'import':case 'export':assert(!m.file);break;
   }
  });
  await p.addInitScript(()=>{window.ipc={postMessage:s=>window.requestNative(s).then(()=>window.refresh())}});
@@ -120,7 +120,7 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  await p.click('[data-id="1"]'); await p.waitForSelector('[data-id="1"].active');
  await p.click('#flip');await p.waitForFunction(()=>document.querySelector('#angle').textContent==='180°');
  await p.selectOption('#rate','2000');
- await p.setInputFiles('#file','themes/north.cjtheme');
+ await p.click('#load');await p.click('#export');
  await p.click('#scan');await p.waitForFunction(()=>!document.querySelector('#start').disabled);
  await p.click('#once');await p.click('button[value=cancel]');assert(!sent.includes('once'));
  await p.click('#start');await p.click('button[value=send]');await p.waitForSelector('.stop');
@@ -191,7 +191,18 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
   }return results.sort((a,b)=>a-b)
  });
  console.log('tab click to next RAF ms', samples[15],samples[28],samples[29]);
- assert(sent.includes('import')&&sent.includes('rate')&&sent.includes('stop'));
+ assert(sent.includes('export')&&sent.includes('import')&&sent.includes('rate')&&sent.includes('stop'));
+ await p.click('[data-tab=screen]');
+ const framesBefore=motionFrames;
+ Object.assign(state,{seq:state.seq+1,w:480,h:1920,scene:4,generation:1,paired:true,bundled:true,video:{mode:'auto',background:'bundle',fps:30}});
+ await p.evaluate(()=>window.refresh());
+ await p.waitForFunction(()=>view.scene===4&&playing);
+ await p.waitForTimeout(300);
+ assert(motionFrames>framesBefore);assert(!await p.isDisabled('#orientation'));
+ await p.click('[data-tab=info]');assert.equal(await p.inputValue('#backdrop'),'bundle');
+ await p.click('[data-tab=screen]');await p.click('#motion');
+ Object.assign(state,{seq:state.seq+1,paired:false,live:true});await p.evaluate(()=>window.refresh());
+ assert(await p.isDisabled('#orientation'));assert(await p.isDisabled('#export'));assert(await p.isDisabled('#load'));
  assert.deepEqual(errors,[]);
  console.log('app OK',sent.join(' '));
  if(process.env.SITE){

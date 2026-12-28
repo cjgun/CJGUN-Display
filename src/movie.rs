@@ -17,10 +17,7 @@ pub struct Movie {
     next: i64,
 }
 impl Movie {
-    pub unsafe fn open() -> Result<Self> {
-        let path = crate::settings::directory()
-            .ok_or("profile")?
-            .join("background.mp4");
+    pub unsafe fn open(path: &std::path::Path) -> Result<Self> {
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 1)?;
         let attrs = attrs.unwrap();
@@ -28,6 +25,10 @@ impl Movie {
         let source = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?;
         source.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
         source.SetStreamSelection(VIDEO, true)?;
+        let native = source.GetNativeMediaType(VIDEO, 0)?;
+        if native.GetGUID(&MF_MT_SUBTYPE)? != MFVideoFormat_H264 {
+            return Err("MP4 H.264".into());
+        }
         let ty = MFCreateMediaType()?;
         ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         ty.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;

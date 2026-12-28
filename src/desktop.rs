@@ -2,11 +2,14 @@ use crate::stream::{Options, OutputMode};
 use crate::studio::{self, Cycle, Design, Studio};
 use crate::{data, metrics, output, panel, Engine, SCENES};
 use crate::{
+    package::{self, Package},
+    stream::Background,
+};
+use crate::{
     recovery::{Mode, Recovery},
     settings::{self, Settings},
     shell,
 };
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -48,9 +51,8 @@ enum Cmd {
     Scene {
         id: usize,
     },
-    Import {
-        file: String,
-    },
+    Import,
+    Export,
     Scan,
     Reconnect,
     Compact {
@@ -114,11 +116,13 @@ fn worker(
     shared: Shared,
     tx: SyncSender<Cmd>,
     mut visible: bool,
+    owner: isize,
 ) {
     let output = output::spawn(move |reply| tx.send(Cmd::Complete(reply)).is_ok());
     let mut system = data::System::default();
     let Settings {
         scene: mut current,
+        package: mut slot,
         mut video,
         mut slots,
         mut flip,
@@ -130,21 +134,46 @@ fn worker(
     } = settings::directory()
         .map(|dir| Settings::load(&dir))
         .unwrap_or_default();
+    let mut book = if current == SCENES.len() {
+        settings::directory().and_then(|root| Package::installed(&root, slot).ok())
+    } else {
+        None
+    };
+    if let Some(b) = &book {
+        if !b.paired() {
+            landscape = b.first()
+        }
+    }
     let mut engine = crate::builtin(current, landscape)
         .and_then(|b| Engine::new(b).ok())
-        .or_else(|| settings::imported().and_then(|b| Engine::new(&b).ok()))
+        .or_else(|| book.as_ref()?.engine(landscape).ok())
         .unwrap_or_else(|| {
+            book = None;
             current = 2;
             Engine::new(crate::builtin(2, landscape).unwrap()).unwrap()
         });
+    if video.background == Background::Bundle
+        && (current != SCENES.len() || !book.as_ref().is_some_and(Package::has_video))
+    {
+        video.background = Background::Theme;
+    }
     let mut studio = Studio::load();
     let mut editing = false;
     let mut confirming = false;
     let mut generation = 0u64;
     let mut revision = 0u64;
     let mut key = studio::key(current, engine.theme.landscape());
-    let mut base = Design::from_theme(&engine.theme);
-    let _ = engine.customize(studio.designs.get(&key).cloned());
+    let mut base = engine
+        .design
+        .clone()
+        .unwrap_or_else(|| Design::from_theme(&engine.theme));
+    let _ = engine.customize(
+        studio
+            .designs
+            .get(&key)
+            .cloned()
+            .or_else(|| (current == SCENES.len()).then(|| base.clone())),
+    );
     let mut cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
     let mut startup = shell::startup();
     let mut inspect = false;
@@ -329,7 +358,10 @@ fn worker(
                             }
                             if changed.save().is_ok() {
                                 studio = changed;
-                                let _ = engine.customize(studio.designs.get(&key).cloned());
+                                let _ =
+                                    engine.customize(studio.designs.get(&key).cloned().or_else(
+                                        || (current == SCENES.len()).then(|| base.clone()),
+                                    ));
                                 revision += 1;
                                 shared.lock().unwrap().draft = None;
                                 note = "Слои сохранены".into();
@@ -380,7 +412,7 @@ fn worker(
                         }
                     }
                     Cmd::ChooseMovie if mode == Mode::Idle && !compact => {
-                        match settings::choose_movie() {
+                        match settings::choose_movie(owner) {
                             Ok(true) => {
                                 has_movie = true;
                                 generation += 1;
@@ -396,7 +428,13 @@ fn worker(
                             _ => {}
                         }
                     }
-                    Cmd::Video { options } if mode == Mode::Idle && !compact && options.valid() => {
+                    Cmd::Video { options }
+                        if mode == Mode::Idle
+                            && !compact
+                            && options.valid()
+                            && (options.background != Background::Bundle
+                                || book.as_ref().is_some_and(Package::has_video)) =>
+                    {
                         dirty = video != options;
                         video = options;
                         next = Instant::now();
@@ -454,35 +492,70 @@ fn worker(
                     {
                         if let Some(b) = crate::builtin(current, target) {
                             imported = Some((current, Engine::new(b)));
+                        } else if let Some(p) = book.as_ref().filter(|p| p.paired()) {
+                            imported = Some((current, p.engine(target)));
                         }
                     }
-                    Cmd::Import { file } if !compact && mode == Mode::Idle => {
-                        let parsed = STANDARD
-                            .decode(file)
-                            .map_err(|_| "Файл повреждён".to_owned())
-                            .and_then(|b| {
-                                if let Some(id) = crate::identify(&b) {
-                                    return Engine::new(&b).map(|engine| (id, engine));
+                    Cmd::Import if !compact && !editing && mode == Mode::Idle => {
+                        let mut open = || -> Result<Option<(usize, Engine)>, String> {
+                            let Some(path) = settings::choose_file(owner, true, false)? else {
+                                return Ok(None);
+                            };
+                            let dir = settings::directory().ok_or("Нет папки профиля")?;
+                            let pending = !slot.unwrap_or(true);
+                            let p = Package::stage(&dir, pending, &path, package::video_check)?;
+                            if let Some(id) = p.builtin {
+                                return Ok(Some((
+                                    id,
+                                    Engine::new(crate::builtin(id, p.first()).unwrap())?,
+                                )));
+                            }
+                            let e = p.engine(p.first())?;
+                            if !package::same_import(&dir, slot, pending) {
+                                let mut changed = studio.clone();
+                                for wide in [false, true] {
+                                    changed.designs.remove(&studio::key(SCENES.len(), wide));
                                 }
-                                let e = Engine::new(&b)?;
-                                if settings::imported().as_deref() != Some(&b) {
-                                    let mut changed = studio.clone();
-                                    changed
-                                        .designs
-                                        .remove(&studio::key(SCENES.len(), e.theme.landscape()));
-                                    changed
-                                        .save()
-                                        .map_err(|_| "Не удалось сохранить профиль".to_string())?;
-                                    studio = changed;
-                                }
-                                settings::save("imported.cjtheme", &b)
-                                    .map_err(|_| "Не удалось сохранить файл темы".to_owned())?;
-                                Ok((SCENES.len(), e))
-                            });
-                        imported = Some(match parsed {
-                            Ok((id, engine)) => (id, Ok(engine)),
-                            Err(err) => (current, Err(err)),
-                        });
+                                changed.save().map_err(|_| "Не удалось сохранить профиль")?;
+                                studio = changed;
+                            }
+                            slot = Some(pending);
+                            video = p.options(video);
+                            book = Some(p);
+                            Ok(Some((SCENES.len(), e)))
+                        };
+                        match open() {
+                            Ok(Some((id, e))) => imported = Some((id, Ok(e))),
+                            Ok(None) => {}
+                            Err(err) => note = err,
+                        }
+                    }
+                    Cmd::Export if !compact && !editing && mode == Mode::Idle => {
+                        let export = || -> Result<bool, String> {
+                            let Some(path) = settings::choose_file(owner, true, true)? else {
+                                return Ok(false);
+                            };
+                            let dir = settings::directory().ok_or("Нет папки профиля")?;
+                            let p = package::active(&dir, slot, current, landscape, black)?;
+                            if video.background == Background::Movie {
+                                package::video_check(&dir.join("background.mp4"))?;
+                            }
+                            p.export(
+                                &path,
+                                &dir,
+                                slot,
+                                current,
+                                landscape,
+                                &studio,
+                                video.background,
+                            )?;
+                            Ok(true)
+                        };
+                        match export() {
+                            Ok(true) => note = "Тема .cjtheme v2 сохранена".into(),
+                            Ok(false) => {}
+                            Err(err) => note = err,
+                        }
                     }
                     Cmd::Rate { ms } => {
                         if settings::valid_rate(ms) {
@@ -551,8 +624,12 @@ fn worker(
             match result {
                 Ok(e) => {
                     dirty = !automatic;
+                    landscape = e.theme.landscape();
                     if id < SCENES.len() {
-                        landscape = e.theme.landscape();
+                        book = None;
+                        if video.background == Background::Bundle {
+                            video.background = Background::Theme;
+                        }
                     }
                     current = id;
                     engine = e;
@@ -560,8 +637,17 @@ fn worker(
                         generation += 1;
                     }
                     key = studio::key(id, engine.theme.landscape());
-                    base = Design::from_theme(&engine.theme);
-                    let _ = engine.customize(studio.designs.get(&key).cloned());
+                    base = engine
+                        .design
+                        .clone()
+                        .unwrap_or_else(|| Design::from_theme(&engine.theme));
+                    let _ = engine.customize(
+                        studio
+                            .designs
+                            .get(&key)
+                            .cloned()
+                            .or_else(|| (current == SCENES.len()).then(|| base.clone())),
+                    );
                     shared.lock().unwrap().draft = None;
                     prefer_jpeg = false;
                     force = true
@@ -572,6 +658,7 @@ fn worker(
         if dirty
             && (Settings {
                 scene: current,
+                package: slot,
                 video,
                 landscape,
                 slots: slots.clone(),
@@ -646,6 +733,9 @@ fn worker(
                     latest["_design"] = json!(style);
                 }
                 latest["_generation"] = json!(generation);
+                if current == SCENES.len() {
+                    latest["_package"] = json!(slot);
+                }
                 source = Arc::new(
                     serde_json::to_vec(&(
                         current,
@@ -665,6 +755,7 @@ fn worker(
             if let Some(obj) = latest.as_object_mut() {
                 obj.remove("_design");
                 obj.remove("_generation");
+                obj.remove("_package");
             }
             sample += 1;
             sample_us = at.elapsed().as_micros();
@@ -789,7 +880,7 @@ fn worker(
         let shown = mini.as_ref().unwrap_or(&engine);
         let editor = editing
             .then(|| json!({"key":key,"base":base,"design":engine.design,"revision":revision}));
-        let state = json!({"editor":editor,"cycle":studio.cycle,"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
+        let state = json!({"paired":book.as_ref().is_some_and(Package::paired),"bundled":book.as_ref().is_some_and(Package::has_video),"generation":generation,"editor":editor,"cycle":studio.cycle,"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
             "seq":sequence,"scene":current,"ms":interval,"brightness":brightness,"flip":flip,
             "count":count,"vendor":vendor,"canReconnect":recovery.can_release(mode)&&!resume,"live":matches!(mode,Mode::Live|Mode::Waiting|Mode::Releasing),"waiting":matches!(mode,Mode::Waiting|Mode::Releasing) || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
             "pending":mode==Mode::Once||mode==Mode::Stopping,"busy":busy,"sample":sample,"sampleUs":sample_us,
@@ -848,7 +939,7 @@ fn open(
         .with_new_window_req_handler(|_|false)
         .with_navigation_handler(|s|matches!(s.as_str(),"http://display.localhost/"|"display://localhost/"|"about:blank"))
         .with_ipc_handler(move|req|{
-            if !matches!(req.uri().host(),Some("display.localhost")|Some("localhost")) || req.body().len()>8_400_000{return}
+            if !matches!(req.uri().host(),Some("display.localhost")|Some("localhost")) || req.body().len()>262144{return}
             if let Ok(cmd)=serde_json::from_str::<Cmd>(req.body()){
                 match cmd {
                     Cmd::Minimize=>{let _=proxy.send_event(Notify::Minimize);}
@@ -916,8 +1007,9 @@ pub fn run() {
     let mut browser = visible.then(|| make(&window));
     let feedback = tx.clone();
     let done = proxy.clone();
+    let owner = window.hwnd() as isize;
     std::thread::spawn(move || {
-        worker(rx, proxy, state, feedback, visible);
+        worker(rx, proxy, state, feedback, visible, owner);
         let _ = done.send_event(Notify::Done);
     });
     let mut closing = false;

@@ -243,9 +243,8 @@ dependencies = [
 
 [[package]]
 name = "cjgun-display"
-version = "0.1.0-alpha.9.1"
+version = "0.1.0-alpha.10"
 dependencies = [
- "base64",
  "cbc",
  "chrono",
  "des",

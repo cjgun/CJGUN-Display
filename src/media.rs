@@ -402,6 +402,11 @@ unsafe fn probe(args: &[std::ffi::OsString]) -> Result<()> {
         println!("CJGUN Video · Проверка кодировщиков. Для управления панелью откройте CJGUN-Display.exe.");
     }
     let mode = args.get(1).and_then(|v| v.to_str()).unwrap_or("auto");
+    if mode == "--check-movie" && args.len() == 3 {
+        let mut m = crate::movie::Movie::open(std::path::Path::new(&args[2]))?;
+        m.frame(0)?;
+        return Ok(());
+    }
     if mode == "--preview" && args.len() == 2 {
         return preview();
     }
@@ -726,6 +731,7 @@ unsafe fn encode_live(
 struct Animation {
     ink: Vec<(u32, [u8; 4])>,
     movie: Option<crate::movie::Movie>,
+    movie_start: f64,
     engine: Option<Engine>,
     key: Option<(usize, bool, crate::stream::Background, u64)>,
     sample: Option<crate::stream::Snapshot>,
@@ -748,19 +754,40 @@ impl Animation {
             data["_generation"].as_u64().unwrap_or(0),
         );
         if self.key != Some(key) {
+            let mut ink_scene = *scene;
+            let mut movie_path = None;
             let next = if *scene == SCENES.len() {
-                Engine::new(&crate::settings::imported().ok_or("theme missing")?)?
+                let root = crate::settings::directory().ok_or("profile")?;
+                let slot = data["_package"].as_bool();
+                let p = crate::package::Package::installed(&root, slot)?;
+                if p.overlay() {
+                    ink_scene = 0
+                }
+                if *backdrop == Background::Bundle {
+                    movie_path =
+                        Some(p.movie_path(&root, slot.ok_or("package missing")?, *wide)?);
+                }
+                p.engine(*wide)?
             } else {
                 Engine::new(crate::builtin(*scene, *wide).ok_or("unknown scene")?)?
             };
             self.ink = if *backdrop == Background::Theme {
                 vec![]
             } else {
-                next.foreground(*scene)
+                next.foreground(ink_scene)
             };
-            if self.key.is_none_or(|k| k.2 != *backdrop || k.3 != key.3) {
-                self.movie = None
+            if *backdrop == Background::Movie {
+                movie_path = Some(
+                    crate::settings::directory()
+                        .ok_or("profile")?
+                        .join("background.mp4"),
+                )
             }
+            self.movie = movie_path
+                .as_deref()
+                .map(|p| crate::movie::Movie::open(p))
+                .transpose()?;
+            self.movie_start = seconds;
             self.engine = Some(next);
             self.key = Some(key);
         }
@@ -776,15 +803,12 @@ impl Animation {
             Background::Theme => e.background(*scene, *black)?,
             Background::Contour => e.contour(seconds as f32),
             Background::Aurora => e.aurora(seconds as f32),
-            Background::Movie => {
-                if self.movie.is_none() {
-                    self.movie = Some(crate::movie::Movie::open()?)
-                }
+            Background::Movie | Background::Bundle => {
                 let (rgb, w, h, stride) = self
                     .movie
                     .as_mut()
-                    .unwrap()
-                    .frame((seconds * 10_000_000.) as i64)?;
+                    .ok_or("movie missing")?
+                    .frame(((seconds - self.movie_start) * 10_000_000.) as i64)?;
                 e.movie(rgb, w, h, stride)
             }
         }

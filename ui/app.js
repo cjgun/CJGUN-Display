@@ -175,9 +175,10 @@ function info(s){
  $('smallHint').hidden=!s.compact;
  $('videoControls').hidden=!!s.compact;
  $('pickMovie').disabled=$('backdrop').disabled=locked;
+ $('bundleOption').hidden=$('bundleOption').disabled=!s.bundled;
  $('backdrop').value=v.background||'theme';
  $('movieOption').disabled=!s.hasMovie;
- put('movieHint',v.mode==='still'?'Движение доступно при выводе H.264. Выбор фона включит видео.':v.background==='movie'?'MP4 воспроизводится по кругу без звука. Для просмотра нажмите «Анимация».':['aurora','contour'].includes(v.background)?'Нажмите «Анимация» на вкладке «Панель» для просмотра.':'MP4 без звука, до 128 МиБ. Размер 480 × 1920 или 1920 × 480.');
+ put('movieHint',v.mode==='still'?'Движение доступно при выводе H.264. Выбор фона включит видео.':v.background==='bundle'?'Ролик встроен в .cjtheme. Отдельный файл не нужен.':v.background==='movie'?'MP4 воспроизводится по кругу без звука. Для просмотра нажмите «Анимация».':['aurora','contour'].includes(v.background)?'Нажмите «Анимация» на вкладке «Панель» для просмотра.':'MP4 без звука, до 128 МиБ. Размер 480 × 1920 или 1920 × 480.');
  all('[data-output]').forEach(b=>{
    b.disabled=locked;b.setAttribute('aria-pressed',String(b.dataset.output===v.mode||(manual&&b.dataset.output==='auto')));
  });
@@ -205,7 +206,9 @@ $('edit').onclick=()=>selectTab('sensors');
 let lastFrame=0,paintedSample;
 function update(s){
  if(!s.seq)return;
+ const autoVideo=s.video?.background==='bundle'&&(view?.generation!==s.generation||view?.video?.background!=='bundle');
  view=s;syncStudio(s);
+ if(autoVideo&&!editing){playing=true;syncMotion(true)}
  if(s.data.metrics)metricMap=s.data.metrics;
  if(pendingLayout&&s.scene===3&&s.slots?.every((id,i)=>draft[i]===id)){
    pendingLayout=false;selectTab('screen');return
@@ -239,8 +242,8 @@ function update(s){
  put('themeName',s.name);
  const landscape=s.w>s.h;
  $('orientation').value=landscape?'landscape':'portrait';
- $('orientation').disabled=s.scene>=4||s.pending;
- $('orientation').title=s.scene>=4?'У файла темы одна компоновка':'Ориентация для всех встроенных тем';
+ $('orientation').disabled=(s.scene>=4&&!s.paired)||s.pending;
+ $('orientation').title=s.scene>=4&&!s.paired?'У файла темы одна компоновка':'Переключить макет темы';
  $('flip').disabled=s.pending;
  $('black').disabled=s.pending||s.scene>=4||!!(s.stream?.fps&&opts.background&&opts.background!=='theme');
  $('black').title=s.scene>=4?'Только для встроенных тем':'Переключить между фоном темы и чистым чёрным';
@@ -259,13 +262,14 @@ function update(s){
  const unavailable=s.vendor||s.count!==1||s.pending;
  $('once').disabled=live||unavailable||sending;
  $('start').disabled=!live&&(unavailable||sending);
- $('load').disabled=live||s.pending||!!s.compact;
+ $('export').disabled=$('load').disabled=live||s.pending||!!s.compact||editing;
+ $('export').title=live?'Остановите вывод для экспорта':editing?'Примените правки и выйдите из редактора':'Сохранить .cjtheme v2 с выбранным фоном и применёнными слоями';
  $('apply').disabled=live||s.pending||pendingLayout;
  put('hint',live?'Остановите вывод для настройки':'Сохраняет выбор и открывает предпросмотр');
  put('note',s.note||s.stream?.fallback||(s.waiting?'Ожидание панели':'')||(s.pending?'Ожидание ответа панели':live&&s.busy&&opts.mode!=='still'&&!s.stream?.fps?'Проверка кодировщика':live?'Кадры отправляются по USB':s.vendor?'Закройте TURZX и обновите подключение':
     s.count===null?'Не удалось проверить USB':s.count===0?'Подключите панель для вывода по USB':
     s.count>1?'Оставьте подключённой одну панель':'Готово к отправке'));
- $('note').classList.toggle('warn',!!s.note||s.vendor);
+ $('note').classList.toggle('warn',!!s.note&&!s.note.endsWith('сохранена')||s.vendor);
  put('summary',s.name+'   /   '+s.format+'   ·   '+Math.round(s.bytes/1024)+' КиБ');
  put('timing','Опрос '+fmt(s.sampleUs/1000,' мс',1)+'   ·   Кадр '+fmt((s.stream?.fps?s.stream.encode_us:s.us)/1000,' мс',1)+'   ·   USB '+fmt(s.transfer,' мс')+'   ·   Отправлено '+s.sent);
 }
@@ -291,18 +295,8 @@ $('orientation').onchange=e=>post('orientation',{landscape:e.target.value==='lan
 $('black').onclick=()=>post('black',{enabled:!view.black});
 $('flip').onclick=()=>post('flip');
 $('eco').onclick=()=>post('minimize');
-$('load').onclick=()=>$('file').click();
-$('file').onchange=()=>{
- const file=$('file').files[0];$('file').value='';
- if(!file)return;
- if(file.size>6291456||!file.name.toLowerCase().endsWith('.cjtheme')){
-  $('note').textContent='Выберите .cjtheme размером до 6 МиБ.';return
- }
- const r=new FileReader();
- r.onload=()=>post('import',{file:r.result.split(',')[1]});
- r.onerror=()=>$('note').textContent='Не удалось прочитать файл.';
- r.readAsDataURL(file);
-};
+$('load').onclick=()=>post('import');
+$('export').onclick=()=>post('export');
 function ask(cmd){
  const approved=view.scene;post('confirming',{enabled:true});
  const modal=$('confirm');modal.returnValue='';
@@ -324,7 +318,7 @@ $('start').onclick=()=>view.live?post('stop'):ask('start');
 // A single request at a time. Dropping the WebView releases the preview process.
 let editing=false,playing=false,previousPlay=false,motionToken=0,motionTimer,frameCounter=0;
 let layout=null,loaded=null,selection=0,editKey='',savedRevision=-1,unsaved=false,saving=false;
-const effectName={theme:'Из темы',contour:'Контур',aurora:'Сияние',movie:'MP4'};
+const effectName={theme:'Из темы',contour:'Контур',aurora:'Сияние',movie:'MP4',bundle:'Видео из темы'};
 const motionActive=()=>playing&&tab==='screen'&&!view.compact&&!document.hidden;
 function syncMotion(force=false){
  const token=++motionToken;

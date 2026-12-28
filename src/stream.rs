@@ -44,6 +44,7 @@ pub enum Background {
     Aurora,
     Contour,
     Movie,
+    Bundle,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

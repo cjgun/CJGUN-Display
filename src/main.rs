@@ -22,6 +22,7 @@ mod movie;
 mod nvml;
 #[cfg(windows)]
 mod output;
+mod package;
 mod panel;
 mod recovery;
 mod render;
@@ -100,8 +101,9 @@ fn main() {
         return;
     }
     if args.len() == 4 && (args[1] == "--render" || args[1] == "--wire") {
-        let mut engine =
-            Engine::new(&std::fs::read(&args[2]).expect("Input file")).expect("Read theme");
+        let mut engine = package::Package::read(std::path::Path::new(&args[2]), None)
+            .and_then(|p| p.engine(p.first()))
+            .expect("Read theme");
         for i in 0..60 {
             let mut d = data::sample(i);
             data::clock(&mut d, engine.theme.seconds);

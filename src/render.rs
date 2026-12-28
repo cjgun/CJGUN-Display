@@ -66,6 +66,11 @@ fn arc(dst: &mut Pixmap, x: f32, y: f32, r: f32, th: f32, c: (Rgb, u8), start: f
     stroke(dst, b, c, th);
 }
 impl Engine {
+    pub fn base_png(&self) -> Result<Vec<u8>> {
+        self.bg
+            .encode_png()
+            .map_err(|_| "Ошибка кодирования фона".into())
+    }
     pub fn new(bytes: &[u8]) -> Result<Self> {
         let (theme, bg) = crate::theme::load(bytes)?;
         Ok(Self::from_parts(theme, bg))

@@ -132,6 +132,10 @@ pub fn load(bytes: &[u8]) -> Result<(Theme, Pixmap)> {
         serde_json::from_slice(&read("theme.json", 65536)?).map_err(|_| "Ошибка в theme.json")?;
     t.validate()?;
     let png = read("background.png", 5 * 1024 * 1024)?;
+    let bg = decode_png(&t, &png)?;
+    Ok((t, bg))
+}
+pub fn decode_png(t: &Theme, png: &[u8]) -> Result<Pixmap> {
     let dec = png::Decoder::new(Cursor::new(&png));
     let reader = dec.read_info().map_err(|_| "Ошибка заголовка PNG")?;
     let info = reader.info();
@@ -142,8 +146,7 @@ pub fn load(bytes: &[u8]) -> Result<(Theme, Pixmap)> {
             && matches!(info.color_type, png::ColorType::Rgb | png::ColorType::Rgba)
             && !info.interlaced,
     )?;
-    let pix = Pixmap::decode_png(&png).map_err(|_| "Ошибка фона PNG")?;
-    Ok((t, pix))
+    Pixmap::decode_png(png).map_err(|_| "Ошибка фона PNG".into())
 }
 
 #[cfg(test)]

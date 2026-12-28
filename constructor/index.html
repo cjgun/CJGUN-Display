@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; base-uri 'none'; form-action 'none'">
+<title>CJGUN Constructor · Тема v2</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e1ebfe;background:#090e18;font:15px/1.5 "Segoe UI",Arial,sans-serif;--cyan:#51e2f2;--edge:#28364c;--dim:#92a7c4}
+header,main{max-width:1180px;padding:24px 4%;margin:auto}header,.row,.actions{display:flex;align-items:center;gap:12px}header{font-weight:bold;letter-spacing:1.6px;border-bottom:1px solid var(--edge)}header b{font-size:21px;color:var(--cyan)}header small{margin-left:auto;letter-spacing:1px}
+main{display:grid;grid-template-columns: minmax(335px,41%) 1fr;gap:24px}h1{font-size:30px;margin:0}p{margin:8px 0 16px}p,small,summary{color:var(--dim)}h2{font-size:16px;margin:0}section,aside{min-width:0}article,aside{background:#101a2a;border:1px solid var(--edge);padding:18px;border-radius:13px;margin:12px 0}
+input,button,select{background:#16253b;color:inherit;border:1px solid #354969;padding:10px 12px;border-radius:8px;font:inherit;min-width:0}button,select{cursor:pointer}button:hover:enabled{border-color:var(--cyan)}button:disabled,select:disabled{opacity:.45;cursor:default}input[type=text],select{width:100%;margin:5px 0 10px}input[type=checkbox]{accent-color:var(--cyan)}.row{justify-content:space-between}.actions{flex-wrap:wrap;gap:8px}.actions button{font-size:14px;padding:7px 10px}.actions button:first-child{color:var(--cyan)}article small{display:block;margin:6px 0 12px;overflow-wrap:anywhere}
+#save{margin-top:16px;background:var(--cyan);color:#071622;font-weight:700;width:100%}#reset{border:none;background:none;color:var(--dim);padding-right:0}#status{color:var(--cyan);font-size:14px}#status.bad{color:#ffb985}aside{margin-top:0;align-self:start;position:sticky;top:15px}#stage{min-height:320px;height:min(65vh,680px);display:grid;place-items:center;background:radial-gradient(#253246,#090f1a 80%);margin:14px 0;border-radius:8px;overflow:hidden}#stage>*{grid-area:1/1}#stage img,#stage video,#stage canvas{width:100%;height:100%;object-fit:contain;min-height:0}#stage{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}#stage canvas{position:relative;z-index:2;pointer-events:none}#empty{max-width:230px;color:var(--dim);text-align:center}#empty svg{color:var(--cyan);width:100px;display:block;margin:0 auto 18px}.tag{color:var(--cyan);font:13px monospace}details{font-size:14px}summary{cursor:pointer}
+@media(max-width:800px){main{grid-template-columns:100%}header{font-size:12px;letter-spacing:.5px}header small{display:none}aside{position:static}#stage{height:55vh}}
+</style></head>
+<body><header><b>CJGUN</b> CONSTRUCTOR <small>ALPHA.10 · OFFLINE</small></header>
+<main><section><div class="row"><h1>Сборка темы</h1><button id="reset">Сбросить</button></div>
+<p>Объедините макеты и видео в один файл. Все операции выполняются локально.</p>
+<label>Название темы<input id="name" type="text" maxlength="64" placeholder="Например, Север"></label>
+<div id="pages"></div>
+<label>Первый макет<select id="first" disabled></select></label>
+<label><input id="overlay" type="checkbox"> Оставить светлые подписи PNG поверх видео</label>
+<details><summary>Когда это нужно?</summary><p>Для встроенных тем Display на тёмном фоне включите эту опцию. Она сохраняет все светлые пиксели PNG. Для готового видео с подписями отключите. Если ролик один, Display повернёт его для второго макета.</p></details>
+<button id="save" disabled>Скачать .cjtheme v2</button><p id="status" role="status">Начните с макета .cjtheme v1 или v2.</p>
+</section>
+<aside><div class="row"><h2>Фон макета</h2><span id="size" class="tag">8,8″</span></div>
+<div id="stage"><div id="empty"><svg viewBox="0 0 100 80" fill="none" stroke="currentColor" stroke-width="2"><rect x="14" y="6" width="17" height="68" rx="3"/><rect x="39" y="57" width="56" height="14" rx="3"/><path d="M47 24H72V43m-7-7 7 7 7-7"/></svg>Выберите тему для просмотра фона</div><img id="image" alt="Фон макета" hidden><video id="video" muted loop playsinline controls hidden></video><canvas id="labels" hidden></canvas></div>
+<div class="row"><small id="layers">Датчики и слои отрисует Display</small><button id="toggle" hidden>Показать PNG</button></div>
+</aside></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),units=1048576,keys=['portrait','landscape'];
+const titles={portrait:'Вертикальный',landscape:'Горизонтальный'},dimensions={portrait:[480,1920],landscape:[1920,480]};
+let pages={},videos={},active='portrait',still=false,background='theme',busy=false,url;
+const textEncoder=new TextEncoder(),encode=s=>textEncoder.encode(s),decode=b=>new TextDecoder('utf-8',{fatal:true}).decode(b);
+function ensure(ok,msg='Файл темы повреждён или несовместим'){if(!ok)throw Error(msg)}
+const table=Uint32Array.from({length:256},(_,i)=>{for(let k=0;k<8;k++)i=i>>>1^((i&1)?0xedb88320:0);return i});
+async function crc(blob){
+ const reader=blob.stream().getReader();let c=-1;
+ for(;;){let {done,value}=await reader.read();if(done)break;for(const b of value)c=(c>>>8)^table[(c^b)&255]}
+ return (~c)>>>0
+}
+const le=(n,len=4)=>Array.from({length:len},(_,i)=>(n>>>(8*i))&255),short=n=>le(n,2);
+async function archive(files){
+ const chunks=[],dir=[];let offset=0;
+ for(const [name,blob] of files){
+ const bytes=encode(name),meta=[20,0,0,0,0,0,0,0,33,0,...le(await crc(blob)),...le(blob.size),...le(blob.size),...short(bytes.length),0,0];
+ const head=Uint8Array.from([80,75,3,4,...meta,...bytes]);chunks.push(head,blob);
+ dir.push(80,75,1,2,20,0,...meta,...Array(10).fill(0),...le(offset),...bytes);offset+=head.length+blob.size
+ }
+ return new Blob([...chunks,new Uint8Array(dir),new Uint8Array([80,75,5,6,0,0,0,0,...short(files.length),...short(files.length),...le(dir.length),...le(offset),0,0])],{type:'application/zip'})
+}
+async function unpack(file){
+ ensure(file.size<=268*units&&file.size>=22);
+ const read=async(a,n)=>{ensure(a>=0&&a+n<=file.size);return new DataView(await file.slice(a,a+n).arrayBuffer())};
+ const end=await read(file.size-22,22);ensure(end.getUint32(0,true)===0x06054b50);
+ const count=end.getUint16(10,true);let pos=end.getUint32(16,true);ensure(count>=2&&count<=7);
+ const items=new Map();
+ for(let index=0;index<count;index++){
+ const h=await read(pos,46),u=i=>h.getUint16(i,true),n=i=>h.getUint32(i,true);
+ ensure(n(0)===0x02014b50&&[0,8].includes(u(10))&&!(u(8)&1)&&u(28)<=64);
+ const name=decode((await read(pos+46,u(28))).buffer);pos+=46+u(28)+u(30)+u(32);
+ ensure(!items.has(name)&&/^(theme\.json|manifest\.json|background\.png|layouts\/(portrait|landscape)\.json|backgrounds\/(portrait|landscape)\.(png|mp4))$/.test(name));
+ const size=n(24),limit=name.endsWith('mp4')?128*units:name.endsWith('png')?5*units:262144;
+ ensure(size<=limit&&size>0);
+ const start=n(42),local=await read(start,30);ensure(local.getUint32(0,true)===0x04034b50);
+ const at=start+30+local.getUint16(26,true)+local.getUint16(28,true);
+ let blob=file.slice(at,at+n(20));ensure(blob.size===n(20));
+ if(u(10)===8){
+ const reader=blob.stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+ const parts=[];let total=0;
+ for(;;){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>size){await reader.cancel();throw Error('Неверный размер ресурса')}parts.push(value)}
+ blob=new Blob(parts)
+ }
+ ensure(blob.size===size&&await crc(blob)===n(16));items.set(name,blob)
+ }
+ return items
+}
+function sideOf(w,h){let s=keys.find(k=>dimensions[k][0]===w&&dimensions[k][1]===h);ensure(s,'Поддерживаются только 480×1920 и 1920×480');return s}
+async function imageSide(blob){
+ const v=new DataView(await blob.slice(0,33).arrayBuffer());ensure(v.getUint32(0)===0x89504e47&&v.getUint8(24)===8&&[2,6].includes(v.getUint8(25))&&!v.getUint8(28));
+ const side=sideOf(v.getUint32(16),v.getUint32(20)),img=await createImageBitmap(blob);img.close();return side
+}
+async function movieSide(blob){
+ ensure(blob.size<=128*units&&decode(await blob.slice(4,8).arrayBuffer())==='ftyp','Нужен MP4 H.264 до 128 МиБ');
+ const v=document.createElement('video'),src=URL.createObjectURL(blob);v.muted=true;
+ try{
+ await new Promise((ok,fail)=>{const timer=setTimeout(()=>fail(Error('Не удалось прочитать видео')),8000);v.onloadeddata=()=>{clearTimeout(timer);ok()};v.onerror=()=>{clearTimeout(timer);fail(Error('Браузер не открыл MP4'))};v.src=src});
+ return sideOf(v.videoWidth,v.videoHeight)
+ }finally{v.removeAttribute('src');v.load();URL.revokeObjectURL(src)}
+}
+async function loadTheme(file,target){
+ const files=await unpack(file),json=async name=>JSON.parse(await files.get(name).text());
+ if(files.has('theme.json')){
+ const t=await json('theme.json'),side=sideOf(t.width,t.height),png=files.get('background.png');
+ ensure(file.size<=6*units&&t.version===1&&files.size===2&&t.widgets?.length<=100&&side===await imageSide(png));
+ ensure(target===side,'Выберите раздел «'+titles[side]+'» для этого файла');
+ const layout={seconds:!!t.seconds,design:{background:100,layers:t.widgets.map(widget=>({widget,opacity:100,font:'russo',plot:'line',weight:3,span:60}))}};
+ if(!Object.keys(pages).length){background='theme';$('name').value=t.name;$('overlay').checked=['Пульсар','Север','Магма','Телеметрия'].includes(t.name)}
+ pages[side]={layout,png};delete videos[side];active=side
+ }else{
+ const m=await json('manifest.json'),next={},clips={};
+ ensure(m.version===2&&typeof m.name==='string'&&['theme','movie','contour','aurora'].includes(m.background??'theme')&&Array.isArray(m.layouts)&&m.layouts.length>0&&m.layouts.length<=2&&new Set(m.layouts).size===m.layouts.length);
+ for(const side of m.layouts){
+ ensure(keys.includes(side));const layout=await json('layouts/'+side+'.json'),png=files.get('backgrounds/'+side+'.png');
+ ensure(layout.design?.layers?.length<=100&&side===await imageSide(png));next[side]={layout,png}
+ }
+ for(const side of m.videos||[]){
+ ensure(m.layouts.includes(side)&&!clips[side]);const video=files.get('backgrounds/'+side+'.mp4');await movieSide(video);clips[side]=video
+ }
+ ensure(files.size===1+2*m.layouts.length+Object.keys(clips).length&&(m.background==='movie')===(Object.keys(clips).length>0));
+ pages=next;videos=clips;active=m.layouts[0];background=['aurora','contour'].includes(m.background)?m.background:'theme';
+ $('name').value=m.name;$('overlay').checked=!!m.overlay;$('first').value=''
+ }
+}
+function message(s,bad=false){$('status').classList.toggle('bad',bad);$('status').textContent=s}
+async function run(fn){
+ if(busy)return;busy=true;update();
+ try{await fn()}catch(e){message(e.message||'Ошибка чтения файла',true)}
+ finally{busy=false;update()}
+}
+let marker=0;
+async function drawLabels(){
+ const id=++marker,canvas=$('labels'),p=pages[active];
+ canvas.hidden=true;
+ if(!p||$('video').hidden||!$('overlay').checked)return;
+ const image=await createImageBitmap(p.png);
+ if(marker!==id){image.close();return}
+ canvas.width=image.width;canvas.height=image.height;
+ const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);image.close();
+ const mask=ctx.getImageData(0,0,canvas.width,canvas.height),data=mask.data;
+ for(let i=0;i<data.length;i+=4){if(Math.max(data[i],data[i+1],data[i+2])<=37)data[i+3]=0}
+ ctx.putImageData(mask,0,0);canvas.hidden=false
+}
+$('overlay').onchange=drawLabels;
+function show(){
+ const media=$('video'),img=$('image'),p=pages[active],clip=videos[active]||Object.values(videos)[0];
+ marker++;$('labels').hidden=true;media.pause();media.removeAttribute('src');media.load();img.removeAttribute('src');if(url)URL.revokeObjectURL(url);
+ media.hidden=img.hidden=true;$('empty').hidden=!!p;$('toggle').hidden=!clip||!p;
+ $('layers').textContent=p?p.layout.design.layers.length+' слоёв · данные в Display':'Датчики и слои отрисует Display';
+ $('size').textContent=p?dimensions[active].join(' × '):'8,8″';
+ if(!p)return;
+ const moving=clip&&!still;url=URL.createObjectURL(moving?clip:p.png);
+ const el=moving?media:img;el.hidden=false;el.src=url;
+ if(moving){
+ media.onloadedmetadata=()=>{
+ if(media.src!==url)return;
+ const turn=(media.videoWidth>media.videoHeight)!==(active==='landscape');
+ media.style.transform=turn?'rotate(90deg)':'';
+ if(turn){const r=$('stage').getBoundingClientRect();media.style.width=r.height+'px';media.style.height=r.width+'px'}
+ else{media.style.width=media.style.height='100%'}
+ };
+ media.play().catch(()=>{});drawLabels()
+ }
+ $('toggle').textContent=moving?'Показать PNG':'Показать видео'
+}
+function update(){
+ const list=keys.filter(k=>pages[k]),preferred=$('first').value;
+ $('first').replaceChildren(...list.map(s=>new Option(titles[s],s)));
+ if(list.includes(preferred))$('first').value=preferred;else if(list.includes(active))$('first').value=active;
+ $('first').disabled=busy||list.length<2;$('save').disabled=busy||!list.length;
+ for(const id of ['reset','overlay','name'])$(id).disabled=busy;
+ for(const s of keys){
+ const p=pages[s];$(s+'Info').textContent=p?p.layout.design.layers.length+' слоёв · '+(videos[s]?'MP4 '+(videos[s].size/units).toFixed(1)+' МиБ':'PNG'):'Нет макета';
+ $(s+'Open').disabled=busy;$(s+'Add').disabled=$(s+'Show').disabled=busy||!p;
+ $(s+'Delete').hidden=!p;$(s+'Delete').disabled=busy;$(s+'Remove').hidden=!videos[s];$(s+'Remove').disabled=busy
+ }
+}
+for(const s of keys){
+ const box=document.createElement('article');
+ box.innerHTML='<div class="row"><h2>'+titles[s]+'</h2><span class="tag">'+dimensions[s].join(' × ')+'</span></div><small id="'+s+'Info"></small>';
+ const actions=document.createElement('div');actions.className='actions';box.append(actions);$('pages').append(box);
+ const button=(id,label,fn)=>{const b=document.createElement('button');b.id=s+id;b.textContent=label;b.onclick=fn;actions.append(b)};
+ function choose(type){
+ const input=document.createElement('input');input.type='file';input.accept=type;input.id=s+(type==='.mp4'?'Movie':'File');input.hidden=true;box.append(input);
+ input.onchange=()=>{const file=input.files[0];input.value='';if(!file)return;
+ run(async()=>{message('Чтение файла…');
+ if(type==='.mp4'){ensure(s===await movieSide(file),'Проверьте ориентацию MP4');videos[s]=file;active=s}
+ else await loadTheme(file,s);
+ still=false;show();message('Файл загружен. Исходник останется без изменений.')})};
+ return ()=>input.click()
+ }
+ button('Open','Открыть тему',choose('.cjtheme'));button('Add','+ MP4',choose('.mp4'));
+ button('Show','Смотреть',()=>{active=s;still=false;show()});
+ button('Remove','Убрать видео',()=>{delete videos[s];active=s;show();update()});
+ button('Delete','Убрать макет',()=>{delete pages[s];delete videos[s];active=Object.keys(pages)[0]||'portrait';show();update()})
+}
+$('toggle').onclick=()=>{still=!still;show()};
+$('reset').onclick=()=>{pages={};videos={};$('name').value='';$('overlay').checked=false;background='theme';show();update();message('Выберите макет .cjtheme')};
+$('save').onclick=()=>run(async()=>{
+ const name=$('name').value.trim();ensure(name&&[...name].length<=64&&!/[\x00-\x1f]/.test(name),'Впишите название темы');
+ const layouts=keys.filter(s=>pages[s]).sort((a,b)=>Number(b===$('first').value)-Number(a===$('first').value)),clips=layouts.filter(s=>videos[s]);
+ const json=v=>new Blob([JSON.stringify(v)]);
+ const files=[['manifest.json',json({version:2,name,layouts,videos:clips,background:clips.length?'movie':background,overlay:$('overlay').checked})]];
+ for(const s of layouts){ensure(json(pages[s].layout).size<=262144,'Слишком большой макет');files.push(['layouts/'+s+'.json',json(pages[s].layout)],['backgrounds/'+s+'.png',pages[s].png]);if(videos[s])files.push(['backgrounds/'+s+'.mp4',videos[s]])}
+ message('Сборка архива…');const blob=await archive(files);
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name.replace(/[\\/:*?"<>|]/g,'_')+'.cjtheme';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+ message('Готово · '+(blob.size/units).toFixed(2)+' МиБ. Откройте файл в Display Alpha.10.')
+});
+update();
+</script></body></html>
