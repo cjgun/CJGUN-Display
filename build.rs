@@ -4,14 +4,19 @@ fn main() {
     if env::var("TARGET").unwrap() != "x86_64-pc-windows-gnu" {
         return;
     }
+    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let numeric = ["MAJOR", "MINOR", "PATCH"]
+        .map(|part| env::var(format!("CARGO_PKG_VERSION_{part}")).unwrap())
+        .join(",");
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::copy("ui/display.ico", path.join("display.ico")).unwrap();
     fs::write(
         path.join("app.rc"),
-        r#"1 ICON "display.ico"
+        format!(
+            r#"1 ICON "display.ico"
 1 VERSIONINFO
-FILEVERSION 0,1,17,0
-PRODUCTVERSION 0,1,17,0
+FILEVERSION {numeric},0
+PRODUCTVERSION {numeric},0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -21,9 +26,9 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "CJGUN"
    VALUE "FileDescription", "CJGUN Display"
-   VALUE "FileVersion", "0.1.0-alpha.17"
+   VALUE "FileVersion", "{version}"
    VALUE "ProductName", "CJGUN Display"
-   VALUE "ProductVersion", "0.1.0-alpha.17"
+   VALUE "ProductVersion", "{version}"
   END
  END
  BLOCK "VarFileInfo"
@@ -31,7 +36,8 @@ BEGIN
   VALUE "Translation", 0x409, 1200
  END
 END
-"#,
+"#
+        ),
     )
     .unwrap();
     assert!(Command::new("x86_64-w64-mingw32-windres")

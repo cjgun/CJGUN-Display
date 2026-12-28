@@ -74,6 +74,12 @@ fn identify(bytes: &[u8]) -> Option<usize> {
     (0..SCENES.len()).find(|&id| bytes == SCENES[id] || bytes == ALTERNATES[id])
 }
 #[test]
+fn desktop_version_matches_package() {
+    let label = env!("CARGO_PKG_VERSION").replace("-rc.", " RC");
+    assert!(include_str!("../ui/index.html").contains(&format!("<small>{label}</small>")));
+}
+
+#[test]
 fn paired_layouts() {
     for id in 0..SCENES.len() {
         let a = builtin(id, false).unwrap();
