@@ -18,25 +18,6 @@ const icons={
 const icon=k=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[k]+'"/></svg>';
 all('[data-icon]').forEach(i=>i.innerHTML=icon(i.dataset.icon));
 all('.check').forEach(i=>i.innerHTML=icon('check'));
-all('.art').forEach((el,k)=>{
- let s='<svg viewBox="0 0 124 55" preserveAspectRatio="none" fill="none">';
- if(k===1){
-  for(let i=0;i<26;i++){
-   const h=Math.round(3+8*Math.sin(i/4)**2+15*Math.cos(i/3)**6);
-   for(let j=0;j<h;j+=3)s+='<rect x="'+(4+i*4.5)+'" y="'+(46-j)+'" width="3" height="2" fill="currentColor" opacity="'+(.25+j/30)+'"/>';
-  }
- }else{
-  for(let j=0;j<21;j++){
-   let d='M';
-   for(let x=0;x<=126;x+=2){
-    let u=j/20, y=19+j*1.52+(11*Math.sin(x/(10+k*1.6)+u*3+k)+5*Math.cos(x/6+k*2)+4*Math.sin(x/4+u*2))*(1-u*.77);
-    d+=x+' '+y.toFixed(1)+' ';
-   }
-   s+='<path stroke="currentColor" stroke-opacity="'+(1-j/24)+'" stroke-width=".92" d="'+d+'"/>';
-  }
- }
- el.innerHTML=s+'</svg>';
-});
 const text=(el,v)=>{if(el.textContent!==v)el.textContent=v};
 const put=(id,v)=>text($(id),v);
 const fmt=(n,u='',p=0)=>Number.isFinite(n)?Number(n.toFixed(p)).toLocaleString('ru-RU',{useGrouping:false})+u:'-';
@@ -207,7 +188,7 @@ let lastFrame=0,paintedSample;
 function update(s){
  if(!s.seq)return;
  const autoVideo=s.video?.background==='bundle'&&(view?.generation!==s.generation||view?.video?.background!=='bundle');
- view=s;syncStudio(s);
+ view=s;syncStudio(s);syncGallery(s);
  if(autoVideo&&!editing){playing=true;syncMotion(true)}
  if(s.data.metrics)metricMap=s.data.metrics;
  if(pendingLayout&&s.scene===3&&s.slots?.every((id,i)=>draft[i]===id)){
@@ -262,7 +243,9 @@ function update(s){
  const unavailable=s.vendor||s.count!==1||s.pending;
  $('once').disabled=live||unavailable||sending;
  $('start').disabled=!live&&(unavailable||sending);
- $('export').disabled=$('load').disabled=live||s.pending||!!s.compact||editing;
+ $('export').disabled=live||s.pending||!!s.compact||editing;
+ $('load').disabled=!!s.compact||editing;
+ $('load').title=s.compact?'Для панели 3,5″ доступны только встроенные темы':'Посмотреть темы и открыть файл .cjtheme';
  $('export').title=live?'Остановите вывод для экспорта':editing?'Примените правки и выйдите из редактора':'Сохранить .cjtheme v2 с выбранным фоном и применёнными слоями';
  $('apply').disabled=live||s.pending||pendingLayout;
  put('hint',live?'Остановите вывод для настройки':'Сохраняет выбор и открывает предпросмотр');
@@ -295,7 +278,59 @@ $('orientation').onchange=e=>post('orientation',{landscape:e.target.value==='lan
 $('black').onclick=()=>post('black',{enabled:!view.black});
 $('flip').onclick=()=>post('flip');
 $('eco').onclick=()=>post('minimize');
-$('load').onclick=()=>post('import');
+let galleryTicket=0,pickVersion=0,awaitingFile=false;
+const desktopGallery=new ThemeGallery({
+ action:'Выбрать тему',
+ hint:'Предпросмотр. Выбор изменит макет в Display без запуска USB.',
+ blocked:()=>view.live?'Остановите вывод на панели, чтобы сменить тему или открыть файл.':view.pending?'Идёт обмен с панелью.':'',
+ pick(){
+  pickVersion=view.picked?.[0]||0;awaitingFile=true;
+  desktopGallery.setBusy(true,'Откройте файл .cjtheme…');post('import')
+ },
+ apply(card,side){
+  if(view.live||view.pending)throw Error('Сначала остановите вывод');
+  post('useTheme',{id:card.id,landscape:side==='landscape'})
+ },
+ close(){galleryTicket++;awaitingFile=false;post('confirming',{enabled:false})}
+});
+async function galleryData(full){
+ const r=await fetch(full?'/gallery?full':'/gallery',{cache:'no-store'});
+ const list=await r.json();if(list.error)throw Error(list.error);
+ return list
+}
+async function showThemes(full,id){
+ const ticket=++galleryTicket;
+ try{
+  const {cards,skipped}=await galleryData(full);
+  if(!desktopGallery.dialog.open||ticket!==galleryTicket)return;
+  const selected=id??(view.scene<4?view.scene:cards.find(c=>c.name===view.name)?.id);
+  desktopGallery.show(cards,selected);
+  if(skipped&&!desktopGallery.options.blocked())desktopGallery.message('Пропущено файлов: '+skipped+'. Можно открыть отдельный файл вручную.')
+ }catch(err){
+  if(ticket===galleryTicket){desktopGallery.setBusy(false);desktopGallery.message(err.message,true)}
+ }
+}
+function syncGallery(s){
+ if(!desktopGallery.dialog.open)return;
+ desktopGallery.buttons();
+ if(!awaitingFile||!s.picked||s.picked[0]===pickVersion)return;
+ awaitingFile=false;
+ const [,id,error]=s.picked;
+ if(id==null){
+  desktopGallery.setBusy(false);
+  desktopGallery.message(error||'Выбор файла отменён',!!error)
+ }else showThemes(false,id)
+}
+$('load').onclick=()=>{
+ post('confirming',{enabled:true});
+ desktopGallery.open(view.w>view.h?'landscape':'portrait');showThemes(true)
+};
+galleryData(false).then(({cards})=>{
+ for(const card of cards.filter(c=>c.id<4)){
+  const img=new Image();img.alt='';img.src=card.images.landscape;
+  document.querySelector('[data-id="'+card.id+'"] .art')?.replaceChildren(img)
+ }
+}).catch(()=>{});
 $('export').onclick=()=>post('export');
 function ask(cmd){
  const approved=view.scene;post('confirming',{enabled:true});

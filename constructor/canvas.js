@@ -25,25 +25,25 @@ function makeLayer(type,x,y,source='CPULOAD',color='#4fe3ff',cfg={}){
 const canvas=$('art'),ctx=canvas.getContext('2d'),board=$('board'),video=$('video'),under=$('labels');
 let playing=true,at=0,last=0,zoom=1,manual=null,mediaURL,token=0,showMesh=false,snapping=false;
 const dims=()=>dimensions[side],page=()=>project.pages[side],design=()=>page().layout.design,layers=()=>design().layers;
-function readings(t){
+function readings(t,seconds=page().layout.seconds){
  const time=new Date(),u=Math.sin(t*.8),v=Math.cos(t*1.1);
- return {TIME:time.toTimeString().slice(0,page().layout.seconds?8:5),DATE:time.toLocaleDateString('ru-RU'),DAY:time.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase(),CPUMODEL:'Ryzen 9 9950X',GPUMODEL:'GeForce RTX 5090',CPULOAD:round(48+14*u),GPULOAD:round(79+8*v),RAMLOAD:36,GPURAMLOAD:61,GPUTEMP:round(55+3*u),GPUPWR:round(335+29*v),GPUFAN:47,GPUCLOCK:2535,RAM_GB:34.6,GPURAM:19.5,DOWNDSPEED:round(112+31*u),UPSPEED:round(48+9*v)}
+ return {TIME:time.toTimeString().slice(0,seconds?8:5),DATE:time.toLocaleDateString('ru-RU'),DAY:time.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase(),CPUMODEL:'Ryzen 9 9950X',GPUMODEL:'GeForce RTX 5090',CPULOAD:round(48+14*u),GPULOAD:round(79+8*v),RAMLOAD:36,GPURAMLOAD:61,GPUTEMP:round(55+3*u),GPUPWR:round(335+29*v),GPUFAN:47,GPUCLOCK:2535,RAM_GB:34.6,GPURAM:19.5,DOWNDSPEED:round(112+31*u),UPSPEED:round(48+9*v)}
 }
 let sample={};
-function value(id){return sample[id]??(id.startsWith('CAP_')?sources[id]:id.startsWith('SLOT_')?52:'-')}
-function content(l){
+function value(id,values=sample){return values[id]??(id.startsWith('CAP_')?sources[id]:id.startsWith('SLOT_')?52:'-')}
+function content(l,values){
  if(l.caption!=null)return l.caption;
- const s=l.widget.sensor,v=value(s);
+ const s=l.widget.sensor,v=value(s,values);
  if(typeof v==='string'||!props(l).unit)return String(v);
  const unit=({GPUTEMP:'°C',GPUPWR:' Вт',GPUCLOCK:' МГц',RAM_GB:' ГБ',GPURAM:' ГБ',DOWNDSPEED:' Мбит/с',UPSPEED:' Мбит/с'})[s]??'%';
  return v+unit
 }
-function textInfo(l){
- const val=content(l),k=props(l);
+function textInfo(l,context=ctx,values=sample){
+ const val=content(l,values),k=props(l);
  let px=k.size;
  function measure(){
-  ctx.font=(l.font==='bold'?'bold ':'')+px+'px '+fonts[l.font];
-  return ctx.measureText(val).width
+  context.font=(l.font==='bold'?'bold ':'')+px+'px '+fonts[l.font];
+  return context.measureText(val).width
  }
  let width=measure();
  if(k.max_width&&width>k.max_width){px=Math.max(7,Math.floor(px*k.max_width/width));width=measure()}
@@ -77,10 +77,10 @@ function alphaAt(layer,t){
  const phase=(t*1000%a.period)/a.period;
  return a.mode==='blink'?(phase<.5?1:0):.65+.35*Math.cos(phase*Math.PI*2)
 }
-function drawGraphic(l,k,x,y,col){
+function drawGraphic(l,k,x,y,col,ctx,assets){
  const {width:w,height:h}=k;
  if(k.shape==='image'){
-  const img=decoded.get(project.assets[k.asset]);if(img)ctx.drawImage(img,x,y,w,h);
+  const img=decoded.get(assets[k.asset]);if(img)ctx.drawImage(img,x,y,w,h);
   return
  }
  const pen=Math.min(l.weight,w,h);
@@ -98,13 +98,16 @@ function drawGraphic(l,k,x,y,col){
 function paint(skip=null){
  sample=readings(at);
  ctx.clearRect(0,0,canvas.width,canvas.height);
- for(const l of layers()){
+ drawLayers(ctx,layers(),project.assets,at,sample,skip)
+}
+function drawLayers(ctx,list,assets,at,values,skip=null){
+ for(const l of list){
   if(!l.opacity||skip?.includes(l))continue;
-  const w=l.widget,k=props(l),{x,y}=w,col=hex(w.color),v=+value(w.sensor)||0,ratio=clamp(v/100,0,1);
+  const w=l.widget,k=props(l),{x,y}=w,col=hex(w.color),v=+value(w.sensor,values)||0,ratio=clamp(v/100,0,1);
   ctx.globalAlpha=l.opacity/100*alphaAt(l,at);ctx.fillStyle=ctx.strokeStyle=col;
-  if(k.shape)drawGraphic(l,k,x,y,col);
+  if(k.shape)drawGraphic(l,k,x,y,col,ctx,assets);
   else if(k.size){
-   const info=textInfo(l);ctx.fillText(info.val,x-k.align*info.width/2,y)
+   const info=textInfo(l,ctx,values);ctx.fillText(info.val,x-k.align*info.width/2,y)
   }else if(k.radius){
    const seg=k.segments||1,arc=(a,b,c)=>{ctx.beginPath();ctx.arc(x,y,k.radius-k.thickness/2,Math.PI*2*(a-.25),Math.PI*2*(b-.25));ctx.strokeStyle=c;ctx.stroke()};
    ctx.lineWidth=k.thickness;
@@ -126,7 +129,7 @@ function paint(skip=null){
  ctx.globalAlpha=1
 }
 function paintLoop(now){
- if(playing&&!document.hidden&&!$('generator').open&&now-last>=80&&project&&!drag){
+ if(playing&&!document.hidden&&!$('generator').open&&!document.querySelector('#themeGallery[open]')&&now-last>=80&&project&&!drag){
   at+=Math.min(.2,(now-last)/1000);last=now;paint();drawOutline()
  }
 }

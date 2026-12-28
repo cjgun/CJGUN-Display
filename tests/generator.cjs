@@ -48,7 +48,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
   await download('save','original.cjtheme');
   await p.keyboard.press('Control+y');
   assert.deepEqual(await download('save','redo.cjtheme'),fs.readFileSync(path.join(root,'Ice.cjtheme')));
-  await p.click('#page');await p.click('#spectrum');await ready();
+  await p.click('#page');await p.click('#spectrum');await p.click('#applyTheme');await ready();
   await rename('Мята');
   await p.click('#landscape');await ready();await open();await choose('ribbon');
   assert(await p.isChecked('#hideBase'));

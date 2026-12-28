@@ -377,7 +377,11 @@ for(const b of document.querySelectorAll('[data-add]')){
 board.ondragover=e=>e.preventDefault();
 board.ondrop=e=>{
  e.preventDefault();const type=e.dataTransfer.getData('application/x-cjgun');
- if(e.dataTransfer.files[0]){const file=e.dataTransfer.files[0],pos=point(e);run(()=>insertImage(file,pos))}
+ if(e.dataTransfer.files[0]){
+  const file=e.dataTransfer.files[0],pos=point(e);
+  if(file.name.toLowerCase().endsWith('.cjtheme'))openThemes([...e.dataTransfer.files]);
+  else run(()=>insertImage(file,pos))
+ }
  else if(type!=='image'&&Object.hasOwn(types,type))insert(type,point(e))
 };
 $('undo').onclick=()=>historyStep(false);$('redo').onclick=()=>historyStep(true);
@@ -412,7 +416,7 @@ $('new').onclick=()=>run(async()=>{
  change(()=>replace({pages:{[side]:p},first:side,videos:{},overlay:false,effect:'theme',name:'Моя тема'}),true);
  message('Чистый холст. Перетащите первый элемент.')
 });
-$('template').onclick=()=>run(async()=>{const p=await example();change(()=>replace(p),true)});
+
 for(const s of keys)$(s).onclick=()=>run(async()=>{
  if(s===side)return;
  if(!project.pages[s]){
@@ -436,7 +440,7 @@ $('solid').onchange=e=>run(async()=>{
  change(()=>{page().png=png;project.overlay=false},true)
 });
 let merging=false;
-$('open').onclick=()=>{merging=false;$('file').click()};
+
 $('merge').onclick=()=>{merging=true;$('file').click()};
 $('picture').onclick=()=>$('imageFile').click();
 $('movie').onclick=()=>$('movieFile').click();
@@ -479,7 +483,7 @@ $('save').onclick=()=>run(async()=>{
  message('Готово · '+(blob.size/units).toFixed(2)+' МиБ · открывается в Display Alpha.12')
 });
 document.addEventListener('keydown',e=>{
- if(!project||busy||$('guide').open||$('catalog').open||$('generator').open)return;
+ if(!project||busy||$('guide').open||$('catalog').open||$('generator').open||document.querySelector('#themeGallery[open]'))return;
  const mod=e.ctrlKey||e.metaKey;
  if(drag){if(e.key==='Escape')finishDrag(true);return}
  if(mod&&e.code==='KeyS'){e.preventDefault();e.target.blur();$('save').click();return}

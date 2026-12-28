@@ -52,6 +52,10 @@ enum Cmd {
         id: usize,
     },
     Import,
+    UseTheme {
+        id: usize,
+        landscape: bool,
+    },
     Export,
     Scan,
     Reconnect,
@@ -102,6 +106,7 @@ enum Notify {
 }
 #[derive(Default)]
 struct Preview {
+    gallery: Arc<Mutex<crate::gallery::Gallery>>,
     sample: Arc<Vec<u8>>,
     draft: Option<Arc<Design>>,
     state: Vec<u8>,
@@ -119,6 +124,8 @@ fn worker(
     owner: isize,
 ) {
     let output = output::spawn(move |reply| tx.send(Cmd::Complete(reply)).is_ok());
+    let gallery = shared.lock().unwrap().gallery.clone();
+    let mut picked = (0u64, None::<usize>, String::new());
     let mut system = data::System::default();
     let Settings {
         scene: mut current,
@@ -251,6 +258,7 @@ fn worker(
                 if !matches!(
                     cmd,
                     Cmd::Complete(_)
+                        | Cmd::Confirming { .. }
                         | Cmd::Visible { .. }
                         | Cmd::Inspect { .. }
                         | Cmd::Editing { .. }
@@ -497,10 +505,26 @@ fn worker(
                         }
                     }
                     Cmd::Import if !compact && !editing && mode == Mode::Idle => {
+                        picked.0 += 1;
+                        picked.1 = None;
+                        picked.2.clear();
+                        let result = settings::choose_file(owner, true, false).and_then(|path| {
+                            path.map(|p| gallery.lock().unwrap().add(&p)).transpose()
+                        });
+                        match result {
+                            Ok(id) => picked.1 = id,
+                            Err(err) => picked.2 = err,
+                        }
+                    }
+                    Cmd::UseTheme {
+                        id,
+                        landscape: wide,
+                    } if !compact && !editing && mode == Mode::Idle => {
                         let mut open = || -> Result<Option<(usize, Engine)>, String> {
-                            let Some(path) = settings::choose_file(owner, true, false)? else {
-                                return Ok(None);
-                            };
+                            if let Some(bytes) = crate::builtin(id, wide) {
+                                return Ok(Some((id, Engine::new(bytes)?)));
+                            }
+                            let path = gallery.lock().unwrap().path(id, wide)?;
                             let dir = settings::directory().ok_or("Нет папки профиля")?;
                             let pending = !slot.unwrap_or(true);
                             let p = Package::stage(&dir, pending, &path, package::video_check)?;
@@ -510,7 +534,7 @@ fn worker(
                                     Engine::new(crate::builtin(id, p.first()).unwrap())?,
                                 )));
                             }
-                            let e = p.engine(p.first())?;
+                            let e = p.engine(wide)?;
                             if !package::same_import(&dir, slot, pending) {
                                 let mut changed = studio.clone();
                                 for wide in [false, true] {
@@ -880,7 +904,7 @@ fn worker(
         let shown = mini.as_ref().unwrap_or(&engine);
         let editor = editing
             .then(|| json!({"key":key,"base":base,"design":engine.design,"revision":revision}));
-        let state = json!({"paired":book.as_ref().is_some_and(Package::paired),"bundled":book.as_ref().is_some_and(Package::has_video),"generation":generation,"editor":editor,"cycle":studio.cycle,"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
+        let state = json!({"picked":picked,"paired":book.as_ref().is_some_and(Package::paired),"bundled":book.as_ref().is_some_and(Package::has_video),"generation":generation,"editor":editor,"cycle":studio.cycle,"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
             "seq":sequence,"scene":current,"ms":interval,"brightness":brightness,"flip":flip,
             "count":count,"vendor":vendor,"canReconnect":recovery.can_release(mode)&&!resume,"live":matches!(mode,Mode::Live|Mode::Waiting|Mode::Releasing),"waiting":matches!(mode,Mode::Waiting|Mode::Releasing) || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
             "pending":mode==Mode::Once||mode==Mode::Stopping,"busy":busy,"sample":sample,"sampleUs":sample_us,
@@ -912,6 +936,27 @@ fn open(
     let web=WebViewBuilder::with_web_context(&mut ctx)
         .with_additional_browser_args("--disable-gpu --disable-software-rasterizer --disable-background-networking --disable-extensions")
         .with_asynchronous_custom_protocol("display".into(),move |_,req,responder|{
+            if req.uri().path()=="/gallery" || req.uri().path().starts_with("/cover/") {
+                let gallery=shared.lock().unwrap().gallery.clone();
+                let full=req.uri().query()==Some("full");
+                let path=req.uri().path().to_owned();
+                std::thread::spawn(move||{
+                    let mut gallery=gallery.lock().unwrap();
+                    let (status,mime,bytes)=if let Some(key)=path.strip_prefix("/cover/"){
+                        match gallery.image(key) {
+                            Some(data)=>(200,"image/jpeg",data),
+                            None=>(404,"text/plain",vec![])
+                        }
+                    }else{
+                        let dir=if full {std::env::current_exe().ok().and_then(|p|p.parent().map(|d|d.join("themes")))}else{None};
+                        let list=gallery.list(dir.as_deref()).unwrap_or_else(|e|json!({"error":e}));
+                        (200,"application/json",serde_json::to_vec(&list).unwrap())
+                    };
+                    drop(gallery);
+                    responder.respond(wry::http::Response::builder().status(status).header("Content-Type",mime).header("Cache-Control","no-store").header("X-Content-Type-Options","nosniff").body(bytes).unwrap())
+                });
+                return;
+            }
             if req.uri().path()=="/motion" {
                 let v=shared.lock().unwrap();
                 let r=crate::motion::Request{sample:v.sample.clone(),draft:v.draft.clone(),full:req.uri().query().is_some_and(|s|s.starts_with("full=1")),reply:responder};
@@ -922,6 +967,8 @@ fn open(
             let (mut status,mut mime,mut body)=(200,"text/html; charset=utf-8",Cow::<[u8]>::Borrowed(include_bytes!("../ui/index.html")));
             match req.uri().path(){
                 "/"=>{}
+                "/gallery.css"=>{mime="text/css";body=Cow::Borrowed(include_bytes!("../ui/gallery.css"));}
+                "/gallery.js"=>{mime="text/javascript; charset=utf-8";body=Cow::Borrowed(include_bytes!("../ui/gallery.js"));}
                 "/ui.css"=>{mime="text/css";body=Cow::Borrowed(include_bytes!("../ui/ui.css"));}
                 "/app.js"=>{mime="text/javascript; charset=utf-8";body=Cow::Borrowed(include_bytes!("../ui/app.js"));}
                 "/RussoOne.ttf"=>{mime="font/ttf";body=Cow::Borrowed(include_bytes!("../ui/RussoOne.ttf"));}

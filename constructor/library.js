@@ -150,4 +150,3 @@ async function spectrum(){
  }
  await prepareAssets(p);verify(p);return p
 }
-$('spectrum').onclick=()=>run(async()=>{const p=await spectrum();change(()=>replace(p),true)});

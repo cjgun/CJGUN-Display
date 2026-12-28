@@ -697,6 +697,14 @@ mod tests {
         let root = crate::settings::directory().unwrap();
         assert!(root.join("test-only").is_file());
         let path = root.join("sample.cjtheme");
+        let mut gallery = crate::gallery::Gallery::default();
+        let card = gallery.add(&path).unwrap();
+        assert_eq!(gallery.path(card, false).unwrap(), path);
+        assert_eq!(gallery.path(card, true).unwrap(), path);
+        for side in 0..=1 {
+            let image = gallery.image(&format!("{card}/{side}")).unwrap();
+            assert!(image.starts_with(&[255, 216]));
+        }
         let package = Package::stage(&root, false, &path, video_check).unwrap();
         assert!(package.has_video() && package.paired() && package.meta.videos.len() == 2);
         let options = package.options(Options::default());

@@ -60,7 +60,7 @@ async function clip(wide){
  };
  await idle();await p.click('#play');await shot('constructor');
  assert.equal((await state()).items.length,16);await save('Vector.cjtheme');
- await p.click('#page');await p.click('#spectrum');await idle();await save('Spectrum.cjtheme');
+ await p.click('#page');await p.click('#spectrum');await p.click('#applyTheme');await idle();await save('Spectrum.cjtheme');
  await p.click('#landscape');await idle();await shot('spectrum-wide');
  await p.click('#library');assert.equal(await p.locator('#cards button').count(),8);await shot('library');
  await p.click('[data-preset=temp]');assert.equal((await state()).selected.length,5);

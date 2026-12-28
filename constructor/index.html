@@ -2,13 +2,13 @@
 <html lang="ru"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src blob: data:; media-src blob:; worker-src blob:; base-uri 'none'; form-action 'none'">
-<title>CJGUN Constructor · Alpha.13</title>
-<link rel="stylesheet" href="editor.css">
+<title>CJGUN Constructor · Alpha.14</title>
+<link rel="stylesheet" href="editor.css"><link rel="stylesheet" href="../ui/gallery.css">
 </head>
 <body>
 <header>
  <div class="brand"><svg viewBox="0 0 40 38" width="38" height="38" aria-hidden="true"><path fill="#46e7ff" d="M1 28 14 6h9L10 28zm12 0L26 6h9L22 28Z"/><path fill="#ff7152" d="M25 28 32 16l7 12Z"/></svg><div>CJGUN <small>CONSTRUCTOR</small></div></div>
- <div class="row"><button id="new" data-i="plus">Новая</button><button id="open" data-i="folder">Открыть</button></div>
+ <div class="row themeTools"><button id="browse" data-i="layers">Темы</button><button id="new" data-i="plus">Новая</button><button id="open" data-i="folder">Открыть файл</button></div>
  <input id="name" aria-label="Название темы" title="Название темы" maxlength="64" placeholder="Название темы">
  <div class="row"><button id="undo" data-i="undo" title="Отменить · Ctrl+Z"></button><button id="redo" data-i="redo" title="Повторить · Ctrl+Y"></button></div>
  <button id="save" class="primary" data-i="download">Экспорт</button>
@@ -73,7 +73,7 @@
   </section>
  </aside>
 </main>
-<footer><span id="status" role="status"></span><span id="draft"></span><b>α13</b></footer>
+<footer><span id="status" role="status"></span><span id="draft"></span><b>α14</b></footer>
 <input hidden id="file" type="file" accept=".cjtheme">
 <input hidden id="logoFile" type="file" accept="image/png,image/jpeg,image/webp">
 <input hidden id="typeFile" type="file" accept=".ttf,font/ttf">
@@ -112,6 +112,7 @@
 <input hidden id="movieFile" type="file" accept=".mp4,video/mp4">
 <dialog id="guide"><form method="dialog">
  <h1>CJGUN Constructor</h1>
+ <p>«Темы» открывает галерею. Выберите макет или нажмите «Открыть файл» и выберите один или несколько .cjtheme. Файлы можно перетащить в галерею. Вы увидите пример с демо-данными. «Открыть в редакторе» заменит проект, Ctrl+Z вернёт предыдущий. Для сохранения нажмите «Экспорт».</p>
  <p>«Новая» очищает проект. Отменить можно через Ctrl+Z. Нажмите на элемент или перетащите его на панель. Угол рамки меняет размер. У кольца X и Y задают центр, у текста Y задаёт базовую линию.</p>
  <p>Ctrl или Shift + щелчок добавляет слой к выделению. Ctrl+G создаёт группу, Ctrl+Shift+G разбирает. Стрелки сдвигают на 1 px, с Shift на 10 px. Ctrl+D дублирует, Del удаляет. Ctrl+Z и Ctrl+Y отменяют и возвращают действия. Ctrl+S сохраняет .cjtheme.</p>
  <p>Масштаб меняется колесом с Ctrl. Чтобы панорамировать, удерживайте пробел и тяните холст. Вторая ориентация начинается с пустого макета. В разделе «Макет» можно добавить готовую тему v1, изображение или MP4.</p>
@@ -122,5 +123,6 @@
  <details><summary>Russo One · SIL OFL</summary><pre id="license"></pre></details>
  <button class="primary">Понятно</button>
 </form></dialog>
-<script src="format.js"></script><script src="canvas.js"></script><script src="library.js"></script><script src="field.js"></script><script src="generator.js"></script><script src="editor.js"></script>
+<script src="format.js"></script><script src="canvas.js"></script><script src="library.js"></script><script src="field.js"></script><script src="generator.js"></script><script id="libraryData" type="application/json">{}</script>
+<script src="../ui/gallery.js"></script><script src="editor.js"></script><script src="picker.js"></script>
 </body></html>

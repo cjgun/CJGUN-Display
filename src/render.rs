@@ -741,9 +741,20 @@ impl Engine {
         bytes
     }
     pub fn thumbnail(&self) -> Result<Vec<u8>> {
-        let mut pixels = Vec::with_capacity(240 * 960 * 3);
-        for rows in self.screen_rgba().chunks_exact(480 * 8) {
-            let (top, bottom) = rows.split_at(480 * 4);
+        Self::half_size(self.screen_rgba(), 480, 1920)
+    }
+    #[cfg(any(test, windows))]
+    pub fn cover(&self) -> Result<Vec<u8>> {
+        Self::half_size(
+            self.buf.data(),
+            self.buf.width() as usize,
+            self.buf.height() as usize,
+        )
+    }
+    fn half_size(data: &[u8], width: usize, height: usize) -> Result<Vec<u8>> {
+        let mut pixels = Vec::with_capacity(width * height * 3 / 4);
+        for rows in data.chunks_exact(width * 8) {
+            let (top, bottom) = rows.split_at(width * 4);
             for (a, b) in top.chunks_exact(8).zip(bottom.chunks_exact(8)) {
                 for c in 0..3 {
                     pixels.push(
@@ -755,7 +766,12 @@ impl Engine {
         }
         let mut jpeg = Vec::with_capacity(64000);
         jpeg_encoder::Encoder::new(&mut jpeg, 88)
-            .encode(&pixels, 240, 960, jpeg_encoder::ColorType::Rgb)
+            .encode(
+                &pixels,
+                (width / 2) as u16,
+                (height / 2) as u16,
+                jpeg_encoder::ColorType::Rgb,
+            )
             .map_err(|e| e.to_string())?;
         Ok(jpeg)
     }

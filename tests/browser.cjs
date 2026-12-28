@@ -46,7 +46,9 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
    case 'start':state.live=true;break;
    case 'stop':state.live=false;break;
    case 'flip':state.flip=!state.flip;break;
-   case 'import':case 'export':assert(!m.file);break;
+   case 'import':assert(!m.file);state.picked=[1,4,''];break;
+   case 'useTheme':assert.equal(m.id,4);assert(m.landscape);break;
+   case 'export':assert(!m.file);break;
   }
  });
  await p.addInitScript(()=>{window.ipc={postMessage:s=>window.requestNative(s).then(()=>window.refresh())}});
@@ -55,7 +57,15 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
     if(f==='state')return r.fulfill({json:{...state,bytes:fs.statSync(framePath()).size}});
     if(f==='motion'){motionFrames++;return r.fulfill({path:framePath()})}
     if(f==='preview'||f==='frame')return r.fulfill({path:framePath()});
-    if(['','ui.css','app.js','RussoOne.ttf'].includes(f))return r.fulfill({path:'ui/'+(f||'index.html')});
+    if(f==='gallery')return r.fulfill({json:{cards:[...files,'north'].map((file,id)=>({
+     name:['Магма','Север','Пульсар','Телеметрия','Север • Flow'][id],id,file:id===4?'North-Flow.cjtheme':null,first:'portrait',
+     video:id===4,images:{portrait:'/cover/'+file+'/0',landscape:'/cover/'+file+'/1'}
+    }))}});
+    if(f.startsWith('cover/')){
+     const [,name,wide]=f.split('/'),suffix=(files.indexOf(name)<2)===(wide==='1')?'':wide==='1'?'-landscape':'-portrait';
+     return r.fulfill({path:path.join(out,name+suffix+'-cover.png')})
+    }
+    if(['','ui.css','app.js','RussoOne.ttf','gallery.js','gallery.css'].includes(f))return r.fulfill({path:'ui/'+(f||'index.html')});
     return r.fulfill({status:404});
  });
  await p.goto(app);
@@ -120,7 +130,14 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  await p.click('[data-id="1"]'); await p.waitForSelector('[data-id="1"].active');
  await p.click('#flip');await p.waitForFunction(()=>document.querySelector('#angle').textContent==='180°');
  await p.selectOption('#rate','2000');
- await p.click('#load');await p.click('#export');
+ await p.click('#load');await p.waitForSelector('#applyTheme:enabled');
+ await p.click('[data-theme-key="0"]');assert.equal(state.scene,1);await p.click('#cancelTheme');
+ assert(!sent.includes('useTheme'));
+ await p.click('#load');await p.waitForSelector('#pickTheme:enabled');await p.click('#pickTheme');
+ await p.waitForSelector('[data-theme-key="4"][aria-pressed=true]');await p.click('#tgLandscape');
+ await p.waitForSelector('#applyTheme:enabled');await p.waitForFunction(()=>document.querySelector('#themeShot').naturalWidth===1920);await p.screenshot({path:out+'/gallery.png'});
+ await p.click('#applyTheme');await p.waitForSelector('#themeGallery',{state:'hidden'});
+ assert(sent.includes('useTheme'));await p.click('#export');
  await p.click('#scan');await p.waitForFunction(()=>!document.querySelector('#start').disabled);
  await p.click('#once');await p.click('button[value=cancel]');assert(!sent.includes('once'));
  await p.click('#start');await p.click('button[value=send]');await p.waitForSelector('.stop');
@@ -202,7 +219,9 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  await p.click('[data-tab=info]');assert.equal(await p.inputValue('#backdrop'),'bundle');
  await p.click('[data-tab=screen]');await p.click('#motion');
  Object.assign(state,{seq:state.seq+1,paired:false,live:true});await p.evaluate(()=>window.refresh());
- assert(await p.isDisabled('#orientation'));assert(await p.isDisabled('#export'));assert(await p.isDisabled('#load'));
+ assert(await p.isDisabled('#orientation'));assert(await p.isDisabled('#export'));assert(!await p.isDisabled('#load'));
+ await p.click('#load');await p.waitForSelector('#themeShot');assert(await p.isDisabled('#applyTheme'));assert(await p.isDisabled('#pickTheme'));
+ await p.click('#cancelTheme');
  assert.deepEqual(errors,[]);
  console.log('app OK',sent.join(' '));
  if(process.env.SITE){
