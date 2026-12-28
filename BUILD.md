@@ -12,6 +12,16 @@ bash tools/build-windows.sh
 cargo run --release --locked -- --bench
 ```
 
+В Ubuntu 24.04 для повторения окружения GitHub Actions можно распаковать MinGW в отдельный каталог. После обновления списков пакетов запустите в Bash из корня проекта перед сборкой Windows.
+
+```sh
+toolchain_dir=$(mktemp -d)
+bash tools/prepare-mingw.sh "$toolchain_dir"
+export PATH="$toolchain_dir/usr/bin:$PATH"
+```
+
+Сценарий сборки проверяет выбор LLD и таблицу релокаций каждого EXE. Системный вариант MinGW может выбрать другой компоновщик. При ошибке выбора LLD используйте отдельный каталог, как показано выше.
+
 Для Windows используйте tools/build-windows.sh из корня проекта в Linux x86_64 с MinGW, Bash и rust-lld из комплекта Rust. В alpha.1 компоновщик добавил HIGHLOW к смещениям локальных данных потока (TLS). При смене базового адреса EXE на Windows 11 приложение падало до main. Скрипт выбирает LLD, сохраняет ASLR и проверяет итоговый файл через tools/check-windows.sh. Запустите собранный тестовый EXE на Windows рядом с WebView2Loader.dll. Перед выпуском отдельно проверьте видимость окна и кнопок.
 
 При первой команде сборки Windows скопируйте готовый target/CJGUN-Encoder-Probe.exe под именем CJGUN-Video.exe в папку выпуска. Он содержит диагностику и режим --stream для дочернего процесса. Сборка окна идёт второй, так как Cargo пишет обе версии в один каталог. Используйте пару файлов из одной версии исходников.

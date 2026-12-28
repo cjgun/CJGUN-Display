@@ -44,10 +44,13 @@ jobs:
       - name: Install Windows cross compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64
+          bash tools/prepare-mingw.sh "$RUNNER_TEMP/cross"
+          echo "$RUNNER_TEMP/cross/usr/bin" >> "$GITHUB_PATH"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --target x86_64-pc-windows-gnu
       - name: Test and build both programs from the same commit
         run: |
+          x86_64-w64-mingw32-gcc --version
+          rustc --version
           cargo fmt --check
           cargo test --release --locked
           bash tools/build-windows.sh --video-probe
