@@ -1,40 +1,81 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CJGUN Display</title><link href="ui.css" rel="stylesheet"></head>
+<title>CJGUN Display</title><link href="ui.css" rel="stylesheet"><script src="app.js" defer></script></head>
 <body>
 <header>
-<div class="brand"><svg width="41" height="38" viewBox="0 0 42 38" fill="none" stroke="currentColor" stroke-width="3.1"><rect x="2" y="4" width="38" height="26" rx="5"/><path d="M12 35h18M10 23l7-12m0 12 7-12m0 12 7-12"/></svg><div>DISPLAY<small>CJGUN / 0.1.0 α3</small></div></div>
+<div class="brand"><svg fill="#f1efe9" fill-rule="evenodd" class="logo__svg" viewBox="0 0 2280.09 1325.86" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+        <path class="lg lg--g" d="M0 926.66l0 46.37 1.37 5.18c3.44,24.35 4.92,31.79 15.42,56.32 17.25,40.33 45.87,55.88 75.6,80.28 11.32,9.3 34.3,21.37 50.96,26.96 74.74,25.12 163.42,26.72 242.59,11.44 9.57,-1.84 22.8,-6.35 30.86,-7.19 -1.26,11.55 -8.98,25.13 -9.96,37.6l21.83 13.48c-8.92,1.81 -18.83,2.09 -28,3.41 -10,1.44 -11.43,7.24 -16.68,14.24 -10.09,13.46 -75.52,98.86 -78.42,106.14 12.1,-4.07 51.85,-28.65 61.08,-30.14l8.64 35.11 1.1 0 59.58 -104.79c6.64,-11.65 12.49,-22.92 19.32,-34.59 13.17,-22.53 25.19,-46.86 39.09,-69.94 8.93,-14.82 19.71,-63.43 25.33,-83.73 1.95,-7.04 11.52,-38.87 10.71,-43.26 -1.6,-8.75 -16.63,-28.29 -21.04,-32.82 -41.21,-42.37 -103.57,-52.86 -164.13,-53.64 -16.68,-0.22 -92,-0.34 -101.4,5.59 3.08,10.71 13.12,25.14 18.02,35.52 4.89,10.35 -11.58,26.15 -11.86,36.96 13.87,-7.73 57.46,-12.6 76.19,-13.48 28.83,-1.35 58.33,-0.68 86.04,3.4 12.61,1.86 25.31,5.08 35.44,10.27 6.11,3.13 9.19,5.47 5.68,12.58l-22.71 45.64c-7.44,17.25 -5.86,14.43 -20.59,23.81 -9.64,6.14 -18.74,12.25 -27.83,17.71 -8.93,5.36 -18.6,13.08 -28.52,17.05 -19.72,7.9 -59.69,5.6 -83.98,5.36 -46.2,-0.47 -101.02,-19.89 -138.11,-42.32 -24.64,-14.89 -31.76,-22.77 -39.89,-51.37 -15.7,-55.26 -15.15,-97.49 10.86,-149.6 5.04,-10.1 21.58,-32.58 29.58,-38.76 18.12,-13.98 -0.9,-20.37 50.23,-62.48 16.68,-13.74 33.38,-23.68 56.69,-33.27 21.99,-9.04 56.7,-4.94 81.56,-2.74 28.24,2.5 58.38,3.47 86.53,5.26 -2.02,-5.47 -5.1,-7.13 -8.65,-10.67 -1.72,-1.71 -2.55,-2.44 -4.26,-4.13l-3.78 -4.94c5.57,-4.42 15.64,-5.7 20.76,-10.79 -7.33,-10.47 -14.62,-9.66 -21.31,-24.31 -5.51,-12.05 -2.31,-15.55 -28.87,-17.08 -68.2,-3.9 -160.65,21.55 -213.96,55.37 -44.12,27.99 -30.88,40.24 -46.43,44.71 -24.67,7.09 -37.83,23.54 -50.54,39.44 -12.45,15.58 -23.09,36.67 -32.09,59.02 -4.71,11.67 -7.82,21.53 -11.07,34.46 -4.52,17.96 -3.6,21.28 -5.79,33.66l-1.19 3.7z"/>
+        <path class="lg lg--tri-l" d="M709.79 905.08c6.1,6.92 30.29,21.9 33.56,27.51 -7.11,-0.09 -24.32,-4.98 -32.61,-7 -16.23,-3.95 -16.04,2.31 -22.57,13.2l-58.73 95.85c-4.52,7.5 -27.1,42.82 -28.41,47.86 5.94,4.81 7.65,-3.32 10.51,18.38l-17.16 7.7c3.38,6.76 59.92,48.61 68.49,55.53l22.31 17.43c-3.88,0.49 -73.53,-16.7 -86.93,-20.02 -9.69,-2.41 -21.52,-3.08 -30.38,-5.45 -0.06,-2.86 -0.04,-6.01 -0.23,-8.84l-1.81 -7.78 -4.08 4.99c-9.21,15.11 -39.62,61.91 -40.8,71.58 19.34,1.39 13.34,1.72 35.29,1.72l252.94 0c48.35,0 96.71,-0.12 145.05,-0.23 47.25,-0.11 96.4,-1.41 143.31,-0.21 -3.96,-2.23 -31.56,-6.97 -39.13,-8.82 -12.54,-3.07 -23.93,-6.93 -35.63,-11.13 -145.52,-52.22 -200.47,-203.71 -218.98,-346.87 -1.83,-14.22 -3.41,-27.54 -4.59,-41.94 -0.68,-8.37 -1.51,-38.36 -3.21,-43.44 -2.53,1.29 -85.3,135.85 -86.21,139.98z"/>
+        <path class="lg lg--tri-r" d="M1544.43 920.85c-0.82,-6.74 -10.93,-27.27 -14.21,-34.34 -12.11,-26.07 -97.97,-224.83 -103.42,-231.95 -1.71,13.55 47.69,208.47 -13.72,365.29 -12.52,31.97 -35.33,72.09 -58.81,95.86 -4.62,4.68 -8.55,8.5 -13.21,13.16 -28.03,28.05 -71.33,54.74 -110.57,69.21 -7.6,2.8 -33.03,10.39 -37.48,13.89 6.92,8.45 40.71,5.34 54.93,5.37 42.81,0.09 413.59,1.82 426.87,-0.67 0,-6.64 -13.85,-34.66 -17.39,-42.58 -3,-6.72 -14.22,-36.85 -19.2,-39.61 -9.1,-2.16 -53.1,13.16 -67.95,14.15 2.21,-3.51 0.72,-1.57 4.39,-4.35l31.72 -24.65c22.02,-16.68 22.13,-12.85 9.78,-38.5 -13.54,-28.14 -26.52,-64.33 -39.75,-89.67 -10.95,-1.19 -9.42,11.23 -23.06,-5.06l8.2 -17.85 -116.95 3.28c1.56,-2.1 92.07,-47.88 99.83,-50.98z"/>
+        <path class="lg lg--eye" fill="#e07b45" d="M952.73 723.42c0.24,14.8 11.16,65.49 7.5,75.57 -2.17,-3.16 -9.04,-22.31 -11.98,-28.1 -4.19,-8.25 -8.58,-21.42 -14.39,-26.72 -5.48,2.14 -15.28,16.4 -18.72,21.14 -5.53,7.61 -10.67,15.57 -15.59,23.96 -5.51,9.38 -22.3,45.93 -21.52,57.76 27.44,-6.94 29.02,-6.21 58.34,-7.26 22.03,-0.78 44.98,-1.21 67.02,-0.92 37.06,0.5 94,-2.63 122.06,13.46l0.37 33.97 -58.86 -0.05c-0.8,-36.23 3.54,-36.1 -22.81,-36.31 -16.37,-0.13 -105.22,-3.61 -113.5,4.01 -4.89,4.49 -3.11,47.04 -3.14,55.95 -0.03,9.34 -1.4,52.66 1.85,57.31 6.48,9.29 97.15,5.47 112.39,5.34 30.05,-0.28 23.2,-8.2 24.04,-36l57.63 -0.36 -0.03 33.65c-21.68,16.17 -87.67,12.35 -120,12.63 -22.04,0.19 -76.49,0.35 -98.18,-1.43 -10.55,-0.87 -18.54,-3.69 -27.56,-5.47 4.08,33.07 33.58,77.9 55.7,102.66 10.43,11.69 41.25,43.79 51.78,44.99 1.09,-15.99 0.43,-15.1 9.44,-23.14 7.82,-6.98 50.38,-40.56 56.2,-40.97 -3.91,6.18 -8.65,10.49 -13.12,16.96 -8.38,12.12 -32.83,48.08 -33.23,60.58 19.16,6.85 21.7,12.2 51.61,20.43 57.1,15.71 134.36,10.94 184.45,-14.7 -3.26,-12.78 -33.18,-44.94 -34.54,-47.76 13.26,2.98 53.05,35.09 58.49,34.5 2.76,-0.3 16.51,-9.24 20.25,-11.83 -0.96,-6.92 -14.68,-18.67 -18.32,-24.93 6.58,0.88 21.58,12.32 29.53,15.71 8.26,-4.69 25.14,-20.12 29.67,-25.9 8.82,-11.26 11.86,-11.26 25.31,-31.01 6.63,-9.74 14.85,-22.25 20.31,-34.88 3.74,-8.64 14.25,-32.29 14.43,-41.7 -39.61,11.23 -98.94,8.12 -143.67,7.81 -20.28,-0.14 -89.68,2.84 -103.79,-10.67 -4.74,-4.54 -2.84,-27.29 -2.88,-35.49 10.04,-0.04 51.42,-1.27 57.91,0.85 0.63,40.1 -9.12,35.7 65.55,35.92 15.72,0.04 54.26,1.06 67.3,-3.13 9.28,-2.99 7.85,-12.11 7.43,-26.43 -0.32,-11.14 -0.81,-21.9 -0.89,-33.54 -0.16,-21.93 -2.06,-48.51 -1.11,-69.67l52.34 -0.67c-0.1,-10.14 -16.64,-45.7 -21.83,-51.66 -8.03,0.69 -21.18,9.58 -30.39,11.54 2.81,-4.26 22.85,-18.06 23.26,-22.61 -3.48,-11.55 -32.58,-41.51 -40.57,-49.55 -9.38,-9.44 -37.8,-31.98 -51.95,-37.9l-16.51 8.56c-11.93,5.92 -46.85,18.7 -58.29,21.69l13.46 -10.07c4.3,-2.9 9.22,-6.42 13.1,-9.7 5.52,-4.66 21.49,-16.89 23.45,-22.53 -13.33,-8.61 -53.94,-17.23 -73.12,-19.39 -55.23,-6.21 -109.58,3.81 -156.75,27.24 -16.6,8.25 -28.31,16.92 -41.86,27.68 -5.26,4.18 -7.29,6.84 -13.07,10.58z"/>
+        <path class="lg lg--apex" d="M1150.33 0l-1.35 0c-19.5,46.61 -42.16,90.98 -61.18,136.01 -16.25,38.49 -36.81,80.24 -53.68,118.94l-6.16 14.8c0.12,3.14 -0.63,0.25 0.7,2.23 12.31,-30.95 46.33,-71.79 88.48,-67.12 28.37,3.15 54.6,23.05 74.51,42.03 10.91,10.4 28.69,30.12 36.77,41.15 37.93,51.74 71.62,105.1 101.54,162.2 2.4,4.59 1.26,4.19 5.49,5.46 4.88,-4.55 7.2,0.09 -1.87,-21.05l-139.04 -328.36 -54.25 0.84 44.37 -23.9c-2.5,-13.22 -29.59,-65.82 -34.33,-83.23z"/>
+        <path class="lg lg--n" d="M2280.09 719.97l0 -19.01c-3.83,-5.08 -4.01,-17.18 -20.21,-29.81 -8.94,-6.98 -19.07,-13.89 -34.99,-15.09 -38.45,-2.89 -28.76,35.08 -29.78,45.27 -3.59,35.6 -9.94,78.99 -11.84,112.59 -0.89,15.83 -0.45,32.06 -3.94,46.78 -4.93,20.83 -7,23.9 -19.81,29.11l-26.76 110.37c-18.97,-1.33 -74.15,-32.37 -88.26,-41.73 -26.31,-17.46 -48.18,-37.78 -66.85,-62.58 -34.31,-45.58 -43.58,-93.6 -40.88,-151.55 0.58,-12.42 -4.37,-14.24 -10.31,-21.44 -4.83,-5.84 -10.28,-11.47 -14.23,-16.77 -5.21,4.17 -14.02,23.7 -19.77,33.06l-3.19 4.8 -22.33 -2.25 -18.41 -33.17c-5.78,-0.13 -10.76,2.36 -16.18,4.1 -7.09,2.29 -9.74,1.49 -11.89,8.57 -7.09,23.34 -16.41,68.9 -23.22,95.58l-19.7 80.87c-4.31,13.92 -9.78,13.69 -11.1,47.02 -1.56,39.19 2.04,73.11 -9.42,111.04 -3.42,11.34 -7.09,17.04 -10.05,29.69 -9.8,41.92 -21.24,85.59 -29.71,127.15 8.44,0.26 49.78,-13.87 62.46,-16.68 6.48,-20.57 16.13,-72.42 23,-99.31 4.32,-16.88 7.69,-33.28 11.28,-49.72 1.49,-6.84 4.95,-18.14 5.67,-24.61 1.12,-10.16 -7.59,-9.27 -10.6,-18.86 4.57,-6.07 10.27,-11.03 14.71,-16.4 4.75,-5.75 5.88,-15.66 7.58,-23.74 9.91,-47.06 25.13,-100.57 35.77,-150.17l19.89 4.29c-2.86,29.57 -3.52,47.22 6.03,74.39 8.1,23.02 18.32,39.2 30.56,54.51 8.04,10.06 31.76,33.98 47.3,38.1 29.26,7.75 79.29,49.21 99.95,70.01 7.23,7.28 32.61,33.72 36.11,48.96 1.42,6.18 -0.28,13.17 0.82,21.12 2.83,20.44 0.35,18.71 7.56,24.41l39.7 34.71c3.33,3.27 7.87,7.09 11.45,10.09 7.66,6.41 7.22,7.9 11.19,8.2 -6.64,-23.12 -6.58,-54.87 2.39,-76.71 9.41,-22.91 21.83,-34.51 42.43,-44.9 5.94,-54.73 17.65,-126.12 25.58,-183.32 5.7,-41.15 -1.1,-62.55 12.54,-91.67 14.03,-29.94 9.29,-42.06 12.84,-66.6 0.63,-4.36 1.9,-5.29 3.38,-9.49l3.24 -9.21z"/>
+      </svg><div>DISPLAY<small>0.1.0 α4</small></div></div>
 <nav><button data-tab="screen" class="selected"><i data-icon="screen"></i>Панель</button><button data-tab="sensors"><i data-icon="signal"></i>Датчики</button><button data-tab="info"><i data-icon="usb"></i>USB</button></nav>
-<div class="end"><span id="time">--:--:--</span><button class="tool" id="eco" title="Свернуть и выгрузить интерфейс" aria-label="Свернуть и выгрузить интерфейс"><i data-icon="leaf"></i>Эко</button></div>
+<div class="tools"><time id="time">--:--:--</time><button id="eco" title="Свернуть и выгрузить интерфейс. Вывод на панель продолжится." aria-label="Свернуть и выгрузить интерфейс"><i data-icon="min"></i></button></div>
 </header>
+<div id="rail"><span class="device"><b id="led"></b>TURZX 8,8″</span><span id="mode">Предпросмотр</span><button class="tool" title="Обновить подключение" aria-label="Обновить подключение" id="scan"><i data-icon="refresh"></i></button><span id="note" role="status"></span></div>
 <main>
-<div class="headline"><div><b class="light" id="led"></b> TURZX 8,8″ <span class="sep">/</span><span id="dim">480 × 1920</span></div><div class="status"><span id="mode">Предпросмотр</span><button class="tool" title="Проверить подключение USB" aria-label="Проверить подключение" id="scan"><i data-icon="refresh"></i></button></div></div>
 <section id="screen" class="vertical">
- <div class="stage">
-  <div id="bezel"><div id="glass"><img id="frame" alt="Предпросмотр экрана CJGUN Display"></div></div>
- </div>
- <div class="deck">
- <div class="row heading"><h2>Темы</h2><button id="load"><i data-icon="import"></i>Открыть .cjtheme</button><input type="file" id="file" accept=".cjtheme" hidden></div>
- <div class="themes">
- <button data-id="0" style="--t:#ff874a"><i class="art"></i><span>Магма<small>1920 × 480</small></span><i class="check"></i></button>
- <button data-id="1" style="--t:#4ddedb"><i class="art"></i><span>Север<small>1920 × 480</small></span><i class="check"></i></button>
- <button data-id="2" style="--t:#ba93ff"><i class="art"></i><span>Пульсар<small>480 × 1920</small></span><i class="check"></i></button>
- </div>
- <div class="row" id="custom" hidden></div>
- <div class="controls">
- <label><span><i data-icon="sun"></i>Яркость <b id="level">40%</b></span><input aria-label="Яркость" type="range" min="1" max="100" value="40" id="brightness"></label>
- <label><span>Интервал</span><select id="rate"><option value="500">0,5 с</option><option value="1000" selected>1 с</option><option value="2000">2 с</option><option value="5000">5 с</option></select></label>
- <label><span>Поворот</span><button id="flip"><i data-icon="flip"></i><b id="angle">0°</b></button></label>
- </div>
- </div>
-</section>
-<section id="sensors" hidden><h2>Показания компьютера</h2><p id="hardware"></p><div id="values"></div><p>«-» означает, что показатель недоступен. Видеокарта опрашивается через NVIDIA NVML. Сеть учитывает физические адаптеры Ethernet и Wi-Fi.</p></section>
-<section id="info" hidden><h2>Подключение и диагностика</h2><div id="details"></div><p>Для проверки освободите USB, закрыв штатную программу, включая значок в трее. Сначала отправьте один кадр. Если изображение перевёрнуто, нажмите кнопку поворота и повторите тест.</p><p>«Эко» сворачивает окно и выгружает WebView2. Активный вывод продолжается. Если вывод не включён, опрос приостанавливается. Чтобы вернуться, откройте окно на панели задач.</p></section>
-<div class="bottom">
-<div class="hint" id="note" role="status">Поиск устройства…</div>
-<button id="once"><i data-icon="send"></i>Один кадр</button><button class="primary" id="start"><i data-icon="play"></i><span id="startLabel">Запустить</span></button>
+<div id="desk">
+<div class="instruments">
+ <article class="meters box">
+  <div class="dial cpu"><h3>CPU</h3><div class="gauge" id="cpu"></div><div class="hardware" id="cpuName"></div></div>
+  <div class="dial gpu"><h3>GPU</h3><div class="gauge" id="gpu"></div><div class="hardware" id="gpuName"></div></div>
+ </article>
+ <article class="memory box">
+  <div class="cpu"><h3>RAM</h3><span id="ramInfo"></span><strong id="ramValue"></strong><div class="bar"><div id="ram"></div></div></div>
+  <div class="gpu"><h3>VRAM</h3><span id="vramInfo"></span><strong id="vramValue"></strong><div class="bar"><div id="vram"></div></div></div>
+ </article>
+ <article class="network box">
+  <div class="row"><h2><i data-icon="signal"></i>Сеть</h2><small id="spanTime"></small></div>
+  <div class="rates"><span class="cpu">↓ Приём <b id="down"></b></span><span class="gpu">↑ Передача <b id="up"></b></span></div>
+  <div class="plot"><svg id="traces" preserveAspectRatio="none" viewBox="0 0 400 112"><defs>
+   <linearGradient id="rx" x2="0" y2="1"><stop stop-color="#1adaff" stop-opacity=".45"/><stop offset="1" stop-color="#1adaff" stop-opacity=".02"/></linearGradient>
+   <linearGradient id="tx" x2="0" y2="1"><stop stop-color="#ff852c" stop-opacity=".45"/><stop offset="1" stop-color="#ff852c" stop-opacity=".02"/></linearGradient>
+  </defs><path fill="url(#rx)"/><path fill="url(#tx)"/><path stroke="#30e3ff"/><path stroke="#ff883b"/></svg></div>
+ </article>
 </div>
+<article class="stage box">
+ <div class="row"><h2 id="themeName">Пульсар</h2><span id="dim">480 × 1920</span></div>
+ <button id="zoom" aria-label="Увеличить предпросмотр" title="Увеличить"><span id="bezel"><img id="frame" alt="Предпросмотр темы" draggable="false"></span><i data-icon="zoom"></i></button>
+</article>
+</div>
+<aside>
+ <article class="library box"><div class="row"><h2><i data-icon="layers"></i>Темы</h2><button id="load" title="Открыть файл .cjtheme"><i data-icon="import"></i>Открыть</button><input type="file" id="file" accept=".cjtheme" hidden></div>
+ <div class="themes">
+ <button data-id="2" style="--t:#b88cff"><i class="art"></i><span>Пульсар<small>480 × 1920</small></span><i class="check"></i></button>
+ <button data-id="3" style="--t:#30edae"><i class="art"></i><span>Телеметрия<small>8 датчиков</small></span><i class="check"></i></button>
+ <button data-id="0" style="--t:#ff8844"><i class="art"></i><span>Магма<small>1920 × 480</small></span><i class="check"></i></button>
+ <button data-id="1" style="--t:#38e7ff"><i class="art"></i><span>Север<small>1920 × 480</small></span><i class="check"></i></button>
+ </div>
+ <button class="link" id="edit"><i data-icon="sliders"></i>Настроить телеметрию</button>
+ </article>
+ <article class="settings box">
+ <div class="row"><h2><i data-icon="sun"></i>Яркость</h2><b id="level">40%</b></div>
+ <input aria-label="Яркость" type="range" min="1" max="100" value="40" id="brightness">
+ <div class="controls"><label>Обновление<select id="rate"><option value="250">250 мс</option><option value="500">500 мс</option><option selected value="1000">1 с</option><option value="2000">2 с</option><option value="5000">5 с</option></select></label>
+ <div>Поворот<button id="flip"><i data-icon="flip"></i><span id="angle">0°</span></button></div></div>
+ </article>
+ <div class="actions"><button id="once"><i data-icon="send"></i>Один кадр</button><button class="primary" id="start"><i></i><span id="startLabel">Запустить</span></button></div>
+</aside>
+</section>
+<section id="sensors" hidden>
+<article class="catalog box">
+<div class="row"><h2>Датчики <b id="total"></b></h2><input id="search" type="search" placeholder="Поиск по названию или коду" aria-label="Поиск датчиков"></div>
+<div id="filter"></div>
+<div id="metrics"></div>
+</article>
+<article class="assign box">
+ <div class="row"><h2>Телеметрия</h2><button id="reset">Сбросить</button></div>
+ <p>Выберите строку и нажмите на датчик слева.</p>
+ <div id="slots"></div>
+ <button class="primary" id="apply">Сохранить и посмотреть</button>
+ <small id="hint">Сохраняет выбор и открывает предпросмотр</small>
+</article></section>
+<section id="info" hidden><article class="box"><h2><i data-icon="usb"></i>Подключение</h2><div id="details"></div></article><article class="box"><h2><i data-icon="signal"></i>Производительность</h2><div id="cost"></div></article></section>
 </main>
 <footer><span id="summary"></span><span id="timing"></span></footer>
 <dialog id="confirm"><h2 id="question"></h2><p id="explain"></p><form method="dialog"><button value="cancel">Отмена</button><button class="primary" value="send">Подтвердить</button></form></dialog>
-<script src="app.js"></script></body></html>
+<dialog id="large"><button id="close" aria-label="Закрыть">×</button><img id="bigFrame" alt="Увеличенный вид темы"></dialog>
+</body></html>

@@ -5,15 +5,20 @@ const out=path.resolve(process.argv[2]);
  const browser=await chromium.launch({headless:true,args:['--disable-dev-shm-usage']});
  try{
  const p=await browser.newPage({viewport:{width:1220,height:800}});
+ p.setDefaultTimeout(4500);p.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,100))});
  const errors=[];p.on('pageerror',e=>errors.push(String(e)));
  const app='http://display.localhost/';
  let state={seq:1,scene:2,w:480,h:1920,name:'Пульсар',ms:1000,brightness:40,flip:false,count:0,live:false,sent:0,note:'',format:'PNG',bytes:fs.statSync(out+"/pulsar-wire.png").size,us:Math.round(Number(process.env.FRAME_US||9000)),transfer:null,data:{cpu:61,memory:[37.5,96],gpu:{name:'RTX 5090',load:80,memory:[20,32],watts:376,temp:61,fan:47},down:133,up:34,time:'12:42:18'}};
+ state.sampleUs=360;state.data.processor='AMD Ryzen 9 9950X';state.data.uptime=69265;
+ state.slots=['CPULOAD','GPULOAD','GPUTEMP','GPUPWR','RAM_GB','GPURAM','DOWNDSPEED','UPSPEED'];
+ state.data.metrics=Object.fromEntries([...state.slots,'GPUCLOCK'].map((id,i)=>[id,{name:['Загрузка CPU','Загрузка GPU','Температура GPU','Мощность GPU','Занято ОЗУ','Занято VRAM','Приём','Передача','Частота GPU'][i],formatted:['61%','80%','61°C','376 Вт','37,5 ГБ','20 ГБ','133 Мбит/с','34 Мбит/с','2600 МГц'][i],value:1,group:['CPU','GPU','GPU','GPU','Память','Память','Сеть','Сеть','GPU'][i]}]));
  let sent=[];
- const files=['magma','north','pulsar'];
+ const files=['magma','north','pulsar','telemetry'];
  await p.exposeFunction('requestNative',async arg=>{
   const m=JSON.parse(arg);sent.push(m.cmd);
   switch(m.cmd){
-   case 'scene': Object.assign(state,{scene:m.id,name:['Магма','Север','Пульсар'][m.id],w:m.id===2?480:1920,h:m.id===2?1920:480,seq:state.seq+1}); break;
+   case 'scene': Object.assign(state,{scene:m.id,name:['Магма','Север','Пульсар','Телеметрия'][m.id],w:m.id>=2?480:1920,h:m.id>=2?1920:480,seq:state.seq+1}); break;
+   case 'layout':Object.assign(state,{scene:3,slots:m.slots,name:'Телеметрия',w:480,h:1920,seq:state.seq+1});break;
    case 'brightness':state.brightness=m.value;break;
    case 'rate':state.ms=m.ms;break;
    case 'scan':state.count=1;break;
@@ -37,7 +42,13 @@ const out=path.resolve(process.argv[2]);
  assert(await p.isDisabled('#start'));assert.deepEqual(sent,[]);
  assert(await p.isVisible('#screen.vertical'));
  assert(await p.isVisible('[data-id="2"].active'));
+ await p.evaluate(()=>{trail.length=0;for(let i=0;i<60;i++)trail.push([92+32*Math.sin(i/7)+18*Math.cos(i/2)+27*Math.sin(i*1.65),25+10*Math.cos(i*.9)+9*Math.sin(i*3)]);dashboard(view)});
+ await p.waitForTimeout(330);
  await p.screenshot({path:out+'/display.png'});
+ await p.click('#zoom');await p.waitForSelector('#large[open]');await p.click('#close');
+ await p.click('#edit');await p.screenshot({path:out+'/sensors.png'}); await p.click('#slots button:nth-child(2)');await p.fill('#search','GPUCLOCK');await p.click('[data-key="GPUCLOCK"]');
+ await p.click('#apply');await p.waitForSelector('[data-id="3"].active');assert.equal(state.slots[1],'GPUCLOCK');
+ await p.click('[data-id="2"]');await p.waitForSelector('[data-id="2"].active');
  for(const tab of ['sensors','info','screen']){await p.click('[data-tab='+tab+']');assert(await p.isVisible('#'+tab))}
  await p.click('[data-id="0"]');await p.waitForSelector('#screen:not(.vertical)');
  await p.click('[data-id="2"]');await p.waitForSelector('.vertical');
@@ -55,9 +66,17 @@ const out=path.resolve(process.argv[2]);
    for (const id of [0,2]){
     await p.click('[data-id="'+id+'"]');await p.waitForSelector('[data-id="'+id+'"].active');
     assert(await p.evaluate(()=>document.body.scrollWidth<=innerWidth));
+    if(width===780 && id===2)await p.screenshot({path:out+'/compact.png'});
     const overflow=await p.evaluate(()=>document.body.scrollHeight-innerHeight); console.log(width,height,id,overflow);assert(overflow<=1);
    }
  }
+ const samples=await p.evaluate(async()=>{
+  const results=[];for(let i=0;i<30;i++){
+   await new Promise(requestAnimationFrame);const t=performance.now();
+   document.querySelectorAll('nav button')[i%3].click();await new Promise(requestAnimationFrame);results.push(performance.now()-t);
+  }return results.sort((a,b)=>a-b)
+ });
+ console.log('tab click to next RAF ms', samples[15],samples[28],samples[29]);
  assert(sent.includes('import')&&sent.includes('rate')&&sent.includes('stop'));
  assert.deepEqual(errors,[]);
  console.log('app OK',sent.join(' '));

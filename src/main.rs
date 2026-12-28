@@ -5,18 +5,22 @@ mod data;
 mod desktop;
 #[cfg(windows)]
 mod host;
+mod metrics;
 #[cfg(windows)]
 mod nvml;
+#[cfg(windows)]
+mod output;
 mod panel;
 mod render;
 mod theme;
 use render::Engine;
 use std::time::Instant;
 
-const SCENES: [&[u8]; 3] = [
+const SCENES: [&[u8]; 4] = [
     include_bytes!("../themes/magma.cjtheme"),
     include_bytes!("../themes/north.cjtheme"),
     include_bytes!("../themes/pulsar.cjtheme"),
+    include_bytes!("../themes/telemetry.cjtheme"),
 ];
 
 fn main() {
@@ -164,4 +168,86 @@ fn host_samples() {
         .map(|n| (0.0..=100.0).contains(&n))
         .unwrap_or(false));
     assert!(b["gpu"].is_null());
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_inventory() {
+    let mut system = data::System::default();
+    let mut read = Vec::new();
+    let mut draw = Vec::new();
+    let mut engine = Engine::new(SCENES[3]).unwrap();
+    let mut d = serde_json::Value::Null;
+    let mut init = 0;
+    for i in 0..9 {
+        if i != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(250))
+        }
+        let start = Instant::now();
+        d = system.capture(true, true, true, true, true, true);
+        data::clock(&mut d, true);
+        metrics::attach(&mut d, &metrics::defaults());
+        if i == 0 {
+            init = start.elapsed().as_micros()
+        } else {
+            read.push(start.elapsed().as_micros())
+        }
+        let start = Instant::now();
+        engine.update(&d);
+        engine.prepare(false);
+        let frame = engine.packet(&mut false).unwrap();
+        assert!(!frame.is_empty());
+        if i != 0 {
+            draw.push(start.elapsed().as_micros())
+        }
+    }
+    let map = d["metrics"].as_object().unwrap();
+    for group in ["CPU", "GPU", "Память", "Сеть", "Диски", "Система"] {
+        let list = map
+            .iter()
+            .filter(|(k, m)| !k.starts_with("SLOT_") && m["group"] == group)
+            .collect::<Vec<_>>();
+        let missing = list
+            .iter()
+            .filter(|(_, m)| m["value"].is_null())
+            .map(|(k, _)| k.as_str())
+            .collect::<Vec<_>>();
+        println!(
+            "{group} {}/{} missing={:?}",
+            list.len() - missing.len(),
+            list.len(),
+            missing
+        );
+    }
+    read.sort();
+    draw.sort();
+    println!("init_us={init} samples_us={read:?} frames_us={draw:?}");
+    assert!(data::value(&d, "RAMFREE").is_some());
+    assert!(data::value(&d, "CPULOAD").is_some());
+    assert!(data::value(&d, "PROCESSES").is_some());
+}
+
+#[test]
+#[cfg(windows)]
+fn cost_by_source() {
+    let mut system = data::System::default();
+    let _ = system.capture(true, true, true, true, true, true);
+    for (name, g, h, net, extras) in [
+        ("CPU", false, true, false, false),
+        ("host", false, true, true, true),
+        ("GPU", true, false, false, false),
+        ("NVML", true, false, false, true),
+        ("all", true, true, true, true),
+    ] {
+        let mut time = vec![];
+        for _ in 0..3 {
+            let at = Instant::now();
+            let mut d = system.capture(g, h, net, extras, false, extras);
+            if h && g {
+                metrics::attach(&mut d, &metrics::defaults())
+            }
+            time.push(at.elapsed().as_micros());
+        }
+        println!("{name} us {time:?}");
+    }
 }

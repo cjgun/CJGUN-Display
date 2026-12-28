@@ -12,82 +12,216 @@ const icons={
  import:'M12 16V3M7 8L12 3L17 8M3 14V21H21V14',
  play:'M6 4L19 12L6 20Z',stop:'M5 5H19V19H5Z',
  send:'M2 5H22V18H2ZM8 21H16M9 12L11 14L16 9',
+ min:'M4 16H20',layers:'M2 7L12 2L22 7L12 12ZM2 12L12 17L22 12M2 17L12 22L22 17',zoom:'M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15',sliders:'M2 7H8M12 7H22M2 17H14M18 17H22M8 4H12V10H8ZM14 14H18V20H14Z',
  check:'M4 12L9 17L20 6'
 };
 const icon=k=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[k]+'"/></svg>';
 all('[data-icon]').forEach(i=>i.innerHTML=icon(i.dataset.icon));
 all('.check').forEach(i=>i.innerHTML=icon('check'));
 all('.art').forEach((el,k)=>{
- let s='<svg viewBox="0 0 100 48" preserveAspectRatio="none" fill="none">';
- for(let j=0;j<20;j++){
+ let s='<svg viewBox="0 0 124 55" preserveAspectRatio="none" fill="none">';
+ if(k===1){
+  for(let i=0;i<26;i++){
+   const h=Math.round(3+8*Math.sin(i/4)**2+15*Math.cos(i/3)**6);
+   for(let j=0;j<h;j+=3)s+='<rect x="'+(4+i*4.5)+'" y="'+(46-j)+'" width="3" height="2" fill="currentColor" opacity="'+(.25+j/30)+'"/>';
+  }
+ }else{
+  for(let j=0;j<21;j++){
    let d='M';
-   for(let x=0;x<=100;x+=2){
-    let u=j/20, y=18+j*1.6+(10*Math.sin(x/(11+2*k)+u*3+k)+5*Math.cos(x/6+k*2)+4*Math.sin(x/4+u*2))*(1-u);
+   for(let x=0;x<=126;x+=2){
+    let u=j/20, y=19+j*1.52+(11*Math.sin(x/(10+k*1.6)+u*3+k)+5*Math.cos(x/6+k*2)+4*Math.sin(x/4+u*2))*(1-u*.77);
     d+=x+' '+y.toFixed(1)+' ';
    }
-   s+='<path stroke="currentColor" stroke-opacity="'+(1-j/23)+'" stroke-width=".85" d="'+d+'"/>';
+   s+='<path stroke="currentColor" stroke-opacity="'+(1-j/24)+'" stroke-width=".92" d="'+d+'"/>';
+  }
  }
  el.innerHTML=s+'</svg>';
 });
-let view={}, busy=false, again=false, sending=false;
+const text=(el,v)=>{if(el.textContent!==v)el.textContent=v};
+const put=(id,v)=>text($(id),v);
+const fmt=(n,u='',p=0)=>Number.isFinite(n)?Number(n.toFixed(p)).toLocaleString('ru-RU',{useGrouping:false})+u:'-';
+let view={}, busy=false, again=false, sending=false,tab='screen',trail=[],prevSample,activeFilter='Все',draft=null,slot=0,metricMap={},pendingLayout=false;
+const defaults=['CPULOAD','GPULOAD','GPUTEMP','GPUPWR','RAM_GB','GPURAM','DOWNDSPEED','UPSPEED'];
 function post(cmd,options={}){window.ipc.postMessage(JSON.stringify({cmd,...options}))}
 function list(id,rows){
  const out=$(id);
  if(!out.children.length){
    rows.forEach(([key])=>{let a=document.createElement('article');a.append(key,document.createElement('b'));out.append(a)});
  }
- rows.forEach(([,v],i)=>{out.children[i].lastChild.textContent=v});
+ rows.forEach(([,v],i)=>text(out.children[i].lastChild,v));
 }
-const fmt=(n,u='',p=0)=>Number.isFinite(n)?n.toFixed(p).replace('.',',')+u:'-';
+function dial(id){
+ let s='<svg viewBox="0 0 200 176" font-family="Russo" text-anchor="middle" fill="#eaffff">';
+ for(let j=0;j<2;j++)s+='<circle cx="100" cy="99" r="'+(96-j*17)+'" stroke="var(--accent)" fill="none" stroke-opacity=".27" stroke-dasharray="'+(j?'0':'12 3')+'"/>';
+ s+='<path id="'+id+'Arc" d="M37 162 A89 89 0 1 1 163 162" fill="none" pathLength="100" stroke="#1b364c" stroke-width="10" stroke-dasharray="1.55 .45"/>';
+ for(let n=0;n<=50;n++){
+  let a=-135+n*5.4,r=a*Math.PI/180;
+  s+='<path transform="rotate('+a+' 100 99)" d="M100 22V'+(n%5?26:31)+'" stroke="'+(n%5?'#597589':'#e2f5ff')+'" stroke-width="'+(n%5?1:1.75)+'"/>';
+  if(n%5===0)s+='<text x="'+(100+59*Math.sin(r))+'" y="'+(102-59*Math.cos(r))+'" font-size="8.5" fill="#b9d1e5">'+(n*2)+'</text>';
+ }
+ s+='<path class="lit" d="M37 162 A89 89 0 1 1 163 162" fill="none" pathLength="100" stroke="var(--accent)" stroke-width="10" stroke-dasharray="0 100"/>';
+ for(let n=1;n<50;n++)s+='<path transform="rotate('+(-135+n*5.4)+' 100 99)" d="M100 4V16" stroke="#07111d" stroke-width="1.7"/>';
+ s+='<text class="number" x="100" y="109" font-size="37">-</text><text x="100" y="127" font-size="10" fill="var(--accent)">ЗАГРУЗКА %</text><text class="extra" x="100" y="161" font-size="14" fill="#e8f4ff"></text></svg>';
+ const root=$(id);
+ root.innerHTML=s+'<div class="rotor"><div class="needle"></div></div>';
+ const lit=root.querySelector('.lit'),needle=root.querySelector('.needle'),number=root.querySelector('.number'),extra=root.querySelector('.extra');
+ let last;
+ return (value,detail)=>{
+   const n=Math.max(0,Math.min(100,value||0));
+   if(last!==n){lit.style.strokeDasharray=n+' '+(100-n);needle.style.transform='rotate('+(-135+n*2.7)+'deg)';last=n}
+   needle.style.opacity=Number.isFinite(value)?1:0;
+   text(number,fmt(value));text(extra,detail);
+ }
+}
+const cpu=dial('cpu'),gpu=dial('gpu');
+function memory(id,m){
+ const n=m?.[1]>0?100*m[0]/m[1]:null;
+ put(id+'Value',fmt(n,'%'));
+ put(id+'Info',n==null?'-':fmt(m[0],'',1)+' / '+fmt(m[1],' ГБ',1));
+ $(id).style.transform='scaleX('+Math.min(1,(n||0)/100)+')';
+}
+function graph(){
+ const scale=Math.max(1,...trail.flat().filter(Number.isFinite))*1.12;
+ const paths=$('traces').querySelectorAll('path');
+ for(let i=0;i<2;i++){
+  const points=trail.map((v,k)=>[400-(trail.length-1-k)*400/59,Number.isFinite(v[i])?110-108*v[i]/scale:null]);
+  let line='',area='',start;
+  points.forEach(([x,y],j)=>{
+   if(y===null)return;
+   const move=!j||points[j-1][1]===null;
+   if(move)start=x;
+   line+=(move?'M':'L')+x+' '+y;
+   area+=(move?'M'+x+' 112L':'L')+x+' '+y;
+   if(j===points.length-1||points[j+1][1]===null)area+='L'+x+' 112Z';
+  });
+  paths[i].setAttribute('d',area);paths[i+2].setAttribute('d',line);
+ }
+}
+function dashboard(s){
+ const d=s.data,g=d.gpu||{};
+ cpu(d.cpu,d.uptime!=null?Math.floor(d.uptime/3600)+' ч '+Math.floor(d.uptime%3600/60)+' мин':'');
+ gpu(g.load,fmt(g.temp,'°C')+'   '+fmt(g.watts,' Вт'));
+ put('cpuName',(d.processor||'Процессор').replace(/AMD |Intel\(R\) | CPU.*/g,'').split(' Processor')[0].split(' 16-Core')[0]);
+ put('gpuName',(g.name||'Нет данных GPU').replace('NVIDIA GeForce ',''));
+ memory('ram',d.memory);memory('vram',g.memory);
+ put('down',fmt(d.down,' Мбит/с',1));put('up',fmt(d.up,' Мбит/с',1));
+ put('spanTime',trail.length+' / 60');
+ graph();
+}
+const filterNames=['Все','CPU','GPU','Память','Сеть','Диски','Система'];
+filterNames.forEach(group=>{
+ const b=document.createElement('button');text(b,group);$('filter').append(b);
+ b.onclick=()=>{activeFilter=group;rows(true)};
+});
+let keys='';
+function rows(reset=false){
+ const q=$('search').value.toLowerCase().trim();
+ const entries=Object.entries(metricMap).filter(([id,m])=>m&&!id.startsWith('SLOT_')&&(activeFilter==='Все'||m.group===activeFilter)&&[m.name,id,m.group].join(' ').toLowerCase().includes(q));
+ entries.sort((a,b)=>filterNames.indexOf(a[1].group)-filterNames.indexOf(b[1].group)||a[1].name.localeCompare(b[1].name,'ru'));
+ const sig=entries.map(e=>e[0]).join(',');
+ if(keys!==sig||reset){
+  keys=sig;
+  all('#filter button').forEach(b=>b.classList.toggle('selected',b.textContent===activeFilter));
+  const box=$('metrics');box.replaceChildren();
+  for(const [id,m] of entries){
+    const row=document.createElement('button');row.dataset.key=id;
+    row.append(document.createElement('span'),document.createElement('small'),document.createElement('b'));
+    text(row.children[0],m.name);text(row.children[1],id);
+    row.onclick=()=>{draft[slot]=id;slot=(slot+1)%8;drawSlots()};
+    box.append(row);
+  }
+  if(!entries.length)box.textContent='Датчики не найдены';
+ }
+ put('total',entries.filter(([,m])=>m.value!=null).length+' / '+entries.length);
+ entries.forEach(([,m],i)=>{const b=$('metrics').children[i];text(b.lastChild,m.formatted);b.classList.toggle('missing',m.value==null)});
+ drawSlots();
+}
+function drawSlots(){
+ if(!draft)draft=[...(view.slots||defaults)];
+ draft.forEach((id,i)=>{
+  if(!$('slots').children[i]){
+   const b=document.createElement('button');b.append(document.createElement('span'),document.createElement('div'),document.createElement('b'));text(b.firstChild,'0'+(i+1));b.onclick=()=>{slot=i;drawSlots()};$('slots').append(b);
+  }
+  const b=$('slots').children[i];b.classList.toggle('selected',slot===i);
+  text(b.children[1],metricMap[id]?.name||id);
+  text(b.lastChild,metricMap[id]?.formatted||'-');
+ });
+}
+$('search').oninput=()=>rows(true);
+$('reset').onclick=()=>{draft=[...defaults];slot=0;drawSlots()};
+$('apply').onclick=()=>{pendingLayout=true;$('apply').disabled=true;post('layout',{slots:[...draft]})};
+function info(s){
+ list('details',[['Интерфейс','WinUSB'],['USB VID / PID','1CBE / 0088'],['Найдено панелей',s.count??'-'],['Подтверждено кадров',s.sent],['Яркость',s.brightness+'%'],['Поворот',s.flip?'180°':'0°'],['Разрешение USB','480 × 1920']]);
+ list('cost',[['Опрос и подготовка данных',fmt(s.sampleUs/1000,' мс',2)],['Отрисовка и кодирование',fmt(s.us/1000,' мс',2)],['Последняя передача',fmt(s.transfer,' мс')],['Кодек',s.format],['Размер кадра',fmt(s.bytes/1024,' КиБ')],['Интервал',s.ms+' мс'],['Состояние',s.busy?'Передача':s.live?'Вывод':'Ожидание']]);
+}
+function selectTab(name){
+ if(name===tab)return;
+ tab=name;
+ all('[data-tab]').forEach(b=>{const on=tab===b.dataset.tab;b.classList.toggle('selected',on);$(b.dataset.tab).hidden=!on});
+ post('inspect',{enabled:tab==='sensors'});
+ if(view.seq)update(view);
+}
+all('[data-tab]').forEach(el=>el.onclick=()=>selectTab(el.dataset.tab));
+$('edit').onclick=()=>selectTab('sensors');
+let lastFrame=0,paintedSample;
 function update(s){
  if(!s.seq)return;
- const d=s.data,g=d.gpu||{},live=s.live;
- if(view.seq!==s.seq){
+ view=s;
+ if(s.data.metrics)metricMap=s.data.metrics;
+ if(pendingLayout&&s.scene===3&&s.slots?.every((id,i)=>draft[i]===id)){
+   pendingLayout=false;selectTab('screen');return
+ }
+ const d=s.data,live=s.live;
+ if(prevSample!==(s.sample??s.seq)){
+  prevSample=s.sample??s.seq;
+  trail.push([d.down,d.up]);if(trail.length>60)trail.shift();
+ }
+ if(tab==='screen'){
+  if(lastFrame!==s.seq){
    $('screen').classList.toggle('vertical',s.w<s.h);
    $('frame').src='/frame?seq='+s.seq;
- }
- view=s;
- $('time').textContent=d.time||'';
- $('mode').textContent=live?'Вывод на панель':s.vendor?'Запущена TURZX':s.count===1?'Панель найдена':'Предпросмотр';
+   lastFrame=s.seq;
+   if($('large').open)$('bigFrame').src=$('frame').src;
+  }
+  if(paintedSample!==prevSample){dashboard(s);paintedSample=prevSample}
+ } else if(tab==='sensors'){rows()}else info(s);
+ put('time',d.time||'');
+ put('mode',live?'Вывод на панель':s.pending?'Обмен с USB':s.vendor?'Запущена TURZX':s.count===1?'Панель найдена':'Предпросмотр');
  $('led').classList.toggle('on',live||s.count===1&&!s.vendor);
- $('dim').textContent=s.w+' × '+s.h;
- $('angle').textContent=s.flip?'180°':'0°';
+ put('dim',s.w+' × '+s.h);
+ put('themeName',s.name);
+ put('angle',s.flip?'180°':'0°');
  $('rate').value=String(s.ms);
  if(document.activeElement!==$('brightness')){
-  $('brightness').value=s.brightness;
-  $('level').textContent=s.brightness+'%';
+  $('brightness').value=s.brightness;put('level',s.brightness+'%');
  }
  all('[data-id]').forEach(b=>b.classList.toggle('active',Number(b.dataset.id)===s.scene));
- $('custom').hidden=s.scene!==3;
- $('custom').textContent='Выбрана тема «'+s.name+'»';
- $('startLabel').textContent=live?'Остановить':'Запустить';
- $('start').firstElementChild.innerHTML=icon(live?'stop':'play');
+ put('startLabel',live?'Остановить':'Запустить');
+ if($('start').classList.contains('stop')!==live||!$('start').firstElementChild.firstChild)$('start').firstElementChild.innerHTML=icon(live?'stop':'play');
  $('start').classList.toggle('stop',live);
- const unavailable=s.vendor||s.count!==1;
+ const unavailable=s.vendor||s.count!==1||s.pending;
  $('once').disabled=live||unavailable||sending;
  $('start').disabled=!live&&(unavailable||sending);
- $('load').disabled=live;
- $('note').textContent=s.note||(live?'Кадры отправляются по USB. Для освобождения панели нажмите «Остановить».':
-    s.vendor?'Закройте TURZX в трее и обновите подключение кнопкой справа вверху.':
-    s.count===null?'Не удалось проверить USB. Обновите подключение.':s.count===0?'Панель не найдена. Предпросмотр работает без USB.':
-    s.count>1?'Для теста оставьте подключённой одну панель.':'Панель готова. Для проверки отправьте один кадр.');
+ $('load').disabled=live||s.pending;
+ $('apply').disabled=live||s.pending||pendingLayout;
+ put('hint',live?'Остановите вывод для настройки':'Сохраняет выбор и открывает предпросмотр');
+ put('note',s.note||(s.pending?'Ожидание ответа панели':live?'Кадры отправляются по USB':s.vendor?'Закройте TURZX и обновите подключение':
+    s.count===null?'Не удалось проверить USB':s.count===0?'Подключите панель для вывода по USB':
+    s.count>1?'Оставьте подключённой одну панель':'Готово к отправке'));
  $('note').classList.toggle('warn',!!s.note||s.vendor);
- $('summary').textContent=s.name+'   /   '+s.format+'   ·   '+Math.round(s.bytes/1024)+' КиБ';
- $('timing').textContent='Кадр '+fmt(s.us/1000,' мс',1)+'   ·   USB '+fmt(s.transfer,' мс')+'   ·   Отправлено '+s.sent;
- $('hardware').textContent=[d.processor,g.name].filter(Boolean).join('   /   ');
- list('values',[['Процессор',fmt(d.cpu,' %')],['Видеокарта',fmt(g.load,' %')],['Температура ГП',fmt(g.temp,' °C')],['Занято ОЗУ',fmt(d.memory?.[0],' ГБ',1)],['Занято VRAM',fmt(g.memory?.[0],' ГБ',1)],['Мощность ГП',fmt(g.watts,' Вт')],['Приём',fmt(d.down,' Мбит/с',1)],['Передача',fmt(d.up,' Мбит/с',1)],['Вентилятор ГП',fmt(g.fan,' %')]]);
- list('details',[['USB VID / PID','1CBE / 0088'],['Найдено панелей',s.count??'-'],['Подтверждено кадров',s.sent],['Подготовка кадра',fmt(s.us/1000,' мс',1)],['Последний обмен',fmt(s.transfer,' мс')],['Размер кадра',fmt(s.bytes/1024,' КиБ')]]);
+ put('summary',s.name+'   /   '+s.format+'   ·   '+Math.round(s.bytes/1024)+' КиБ');
+ put('timing','Опрос '+fmt(s.sampleUs/1000,' мс',1)+'   ·   Кадр '+fmt(s.us/1000,' мс',1)+'   ·   USB '+fmt(s.transfer,' мс')+'   ·   Отправлено '+s.sent);
 }
 window.refresh=async()=>{
  if(busy){again=true;return}
  busy=true;
  try{const r=await fetch('/state',{cache:'no-store'});update(await r.json())}
- catch(e){$('note').textContent='Нет связи с приложением.'}
+ catch(e){put('note','Нет связи с приложением.');console.error(e)}
  finally{busy=false;if(again){again=false;window.refresh()}}
 };
-all('[data-tab]').forEach(el=>el.onclick=()=>{
- all('[data-tab]').forEach(b=>{b.classList.toggle('selected',el===b);$(b.dataset.tab).hidden=el!==b});
-});
+$('zoom').onclick=()=>{$('bigFrame').src=$('frame').src;$('large').showModal()};
+$('close').onclick=()=>$('large').close();
+$('large').onclick=e=>{if(e.target===$('large'))$('large').close()};
 all('[data-id]').forEach(el=>el.onclick=()=>post('scene',{id:Number(el.dataset.id)}));
 $('rate').onchange=e=>post('rate',{ms:+e.target.value});
 $('brightness').oninput=e=>$('level').textContent=e.target.value+'%';
