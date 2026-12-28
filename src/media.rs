@@ -402,6 +402,9 @@ unsafe fn probe(args: &[std::ffi::OsString]) -> Result<()> {
         println!("CJGUN Video · Проверка кодировщиков. Для управления панелью откройте CJGUN-Display.exe.");
     }
     let mode = args.get(1).and_then(|v| v.to_str()).unwrap_or("auto");
+    if mode == "--preview" && args.len() == 2 {
+        return preview();
+    }
     if mode == "--stream" && args.len() == 4 {
         let side = args[2].to_str().ok_or("missing codec")?;
         if !matches!(side, "gpu" | "cpu" | "nvidia" | "amd" | "intel") {
@@ -646,7 +649,7 @@ unsafe fn encode_live(
     save: Option<(String, Selection)>,
     announced: &mut bool,
 ) -> Result<()> {
-    use crate::stream::{read_message, write_message, Snapshot};
+    use crate::stream::{read_message, write_message};
     let mut rx = std::io::stdin().lock();
     let mut tx = std::io::stdout().lock();
     let (events, i, o, info) = configure(&mft, hw, ready.fps)?;
@@ -654,12 +657,7 @@ unsafe fn encode_live(
     mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
     write_message(&mut tx, &serde_json::to_vec(&ready)?)?;
     *announced = true;
-    let mut ink = Vec::new();
-    let mut movie = None;
-    let mut engine = None;
-    let mut last = None;
-    let mut sample = None;
-    let mut since = Instant::now();
+    let mut animation = Animation::default();
     let mut credits = 0usize;
     let mut frame = 0usize;
     let mut bytes = Vec::with_capacity(crate::stream::BLOCK);
@@ -669,49 +667,7 @@ unsafe fn encode_live(
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => return Err(e.into()),
         };
-        let fresh = !msg.is_empty();
-        if fresh {
-            sample = Some(serde_json::from_slice::<Snapshot>(&msg)?);
-            since = Instant::now();
-        }
-        let (scene, wide, flip, ms, data, black, backdrop) =
-            sample.as_ref().ok_or("no initial sample")?;
-        if last != Some((*scene, *wide)) {
-            let next = if *scene == SCENES.len() {
-                Engine::new(&crate::settings::imported().ok_or("theme missing")?)?
-            } else {
-                Engine::new(crate::builtin(*scene, *wide).ok_or("unknown scene")?)?
-            };
-            if *backdrop != crate::stream::Background::Theme {
-                ink = next.foreground(*scene);
-            }
-            engine = Some(next);
-            last = Some((*scene, *wide));
-        }
-        let e = engine.as_mut().unwrap();
-        if *backdrop == crate::stream::Background::Theme {
-            e.background(*scene, *black)?;
-        }
-        match backdrop {
-            crate::stream::Background::Theme => {}
-            crate::stream::Background::Contour => e.contour(frame as f32 / ready.fps as f32),
-            crate::stream::Background::Aurora => e.aurora(frame as f32 / ready.fps as f32),
-            crate::stream::Background::Movie => {
-                if movie.is_none() {
-                    movie = Some(crate::movie::Movie::open()?);
-                }
-                let (rgb, w, h, stride) = movie
-                    .as_mut()
-                    .unwrap()
-                    .frame(frame as i64 * 10_000_000 / ready.fps as i64)?;
-                e.movie(rgb, w, h, stride);
-            }
-        }
-        e.overlay(&ink);
-        let phase = (since.elapsed().as_secs_f32() * 1000. / (*ms).clamp(100, 500) as f32).min(1.);
-        if e.paint_sample(data, fresh, phase) || fresh {
-            e.prepare(*flip);
-        }
+        let e = animation.draw(&msg, frame as f64 / ready.fps as f64)?;
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut submitted = false;
         bytes.clear();
@@ -764,4 +720,108 @@ unsafe fn encode_live(
     }
     mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)?;
     Ok(())
+}
+
+#[derive(Default)]
+struct Animation {
+    ink: Vec<(u32, [u8; 4])>,
+    movie: Option<crate::movie::Movie>,
+    engine: Option<Engine>,
+    key: Option<(usize, bool, crate::stream::Background, u64)>,
+    sample: Option<crate::stream::Snapshot>,
+    since: Option<Instant>,
+}
+impl Animation {
+    unsafe fn draw(&mut self, msg: &[u8], seconds: f64) -> Result<&Engine> {
+        use crate::stream::Background;
+        let fresh = !msg.is_empty();
+        if fresh {
+            self.sample = Some(serde_json::from_slice(msg)?);
+            self.since = Some(Instant::now());
+        }
+        let (scene, wide, flip, ms, data, black, backdrop) =
+            self.sample.as_ref().ok_or("no initial sample")?;
+        let key = (
+            *scene,
+            *wide,
+            *backdrop,
+            data["_generation"].as_u64().unwrap_or(0),
+        );
+        if self.key != Some(key) {
+            let next = if *scene == SCENES.len() {
+                Engine::new(&crate::settings::imported().ok_or("theme missing")?)?
+            } else {
+                Engine::new(crate::builtin(*scene, *wide).ok_or("unknown scene")?)?
+            };
+            self.ink = if *backdrop == Background::Theme {
+                vec![]
+            } else {
+                next.foreground(*scene)
+            };
+            if self.key.is_none_or(|k| k.2 != *backdrop || k.3 != key.3) {
+                self.movie = None
+            }
+            self.engine = Some(next);
+            self.key = Some(key);
+        }
+        let e = self.engine.as_mut().unwrap();
+        if fresh {
+            e.customize(
+                data.get("_design")
+                    .map(|v| serde_json::from_value(v.clone()))
+                    .transpose()?,
+            )?;
+        }
+        match backdrop {
+            Background::Theme => e.background(*scene, *black)?,
+            Background::Contour => e.contour(seconds as f32),
+            Background::Aurora => e.aurora(seconds as f32),
+            Background::Movie => {
+                if self.movie.is_none() {
+                    self.movie = Some(crate::movie::Movie::open()?)
+                }
+                let (rgb, w, h, stride) = self
+                    .movie
+                    .as_mut()
+                    .unwrap()
+                    .frame((seconds * 10_000_000.) as i64)?;
+                e.movie(rgb, w, h, stride)
+            }
+        }
+        e.overlay(&self.ink);
+        let phase = (self.since.unwrap().elapsed().as_secs_f32() * 1000.
+            / (*ms).clamp(100, 500) as f32)
+            .min(1.);
+        if e.paint_sample(data, fresh, phase) || fresh {
+            e.prepare(*flip)
+        }
+        Ok(e)
+    }
+}
+// Preview shares the panel renderer and decoder but owns neither a USB handle nor a video encoder.
+unsafe fn preview() -> Result<()> {
+    use crate::stream::{read_message, write_message, Ready};
+    let mut input = std::io::stdin().lock();
+    let mut out = std::io::stdout().lock();
+    write_message(
+        &mut out,
+        &serde_json::to_vec(&Ready {
+            name: "preview".into(),
+            fps: 30,
+            cached: false,
+        })?,
+    )?;
+    let mut animation = Animation::default();
+    let start = Instant::now();
+    loop {
+        let msg = match read_message(&mut input) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let (&full, sample) = msg.split_first().ok_or("missing preview size")?;
+        let e = animation.draw(sample, start.elapsed().as_secs_f64())?;
+        let bytes = if full == 1 { e.jpeg()? } else { e.thumbnail()? };
+        write_message(&mut out, &bytes)?;
+    }
 }

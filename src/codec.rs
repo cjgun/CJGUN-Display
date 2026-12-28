@@ -46,8 +46,13 @@ impl Encoder {
         Self::launch(&path, kind, fps, hw)
     }
     fn launch(path: &std::path::Path, kind: &str, fps: u32, hw: bool) -> Result<Self, String> {
-        let mut child = Command::new(path)
-            .args(["--stream", kind, &fps.to_string()])
+        let mut command = Command::new(path);
+        if kind == "preview" {
+            command.arg("--preview");
+        } else {
+            command.args(["--stream", kind, &fps.to_string()]);
+        }
+        let mut child = command
             .creation_flags(0x08000000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -92,6 +97,16 @@ impl Encoder {
         }
         Ok(session)
     }
+    pub fn preview() -> Result<Self, String> {
+        let file = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name("CJGUN-Video.exe");
+        let s = Self::launch(&file, "preview", 30, false)?;
+        if s.ready.name != "preview" {
+            return Err("Проверьте версию CJGUN-Video".into());
+        }
+        Ok(s)
+    }
     pub fn frame(&mut self, data: Vec<u8>) -> Result<Vec<u8>, String> {
         self.tx
             .try_send(data)
@@ -100,7 +115,11 @@ impl Encoder {
             .rx
             .recv_timeout(Duration::from_millis(1800))
             .map_err(|_| "Нет ответа от кодировщика")?;
-        if !valid_frame(&result, self.first) {
+        if self.ready.name == "preview" {
+            if !result.starts_with(&[255, 216]) || !result.ends_with(&[255, 217]) {
+                return Err("Ошибка кадра просмотра".into());
+            }
+        } else if !valid_frame(&result, self.first) {
             return Err("Ошибочный пакет H.264".into());
         }
         self.first = false;

@@ -4,7 +4,7 @@ use tiny_skia::Pixmap;
 
 pub type Result<T> = std::result::Result<T, String>;
 pub type Rgb = [u8; 3];
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Theme {
     pub version: u8,
@@ -15,7 +15,7 @@ pub struct Theme {
     pub seconds: bool,
     pub widgets: Vec<Widget>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Widget {
     pub sensor: String,
@@ -24,7 +24,7 @@ pub struct Widget {
     pub color: Rgb,
     pub kind: Kind,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum Kind {
     Text {

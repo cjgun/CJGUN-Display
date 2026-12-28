@@ -12,12 +12,25 @@ const out=path.resolve(process.argv[2]);
  state.sampleUs=360;state.data.processor='AMD Ryzen 9 9950X';state.data.uptime=69265;
  state.slots=['CPULOAD','GPULOAD','GPUTEMP','GPUPWR','RAM_GB','GPURAM','DOWNDSPEED','UPSPEED'];
  state.data.metrics=Object.fromEntries([...state.slots,'GPUCLOCK'].map((id,i)=>[id,{name:['Загрузка CPU','Загрузка GPU','Температура GPU','Мощность GPU','Занято ОЗУ','Занято VRAM','Приём','Передача','Частота GPU'][i],formatted:['61%','80%','61°C','376 Вт','37,5 ГБ','20 ГБ','133 Мбит/с','34 Мбит/с','2600 МГц'][i],value:1,group:['CPU','GPU','GPU','GPU','Память','Память','Сеть','Сеть','GPU'][i]}]));
- let sent=[];
+ let sent=[],motionFrames=0;
+ const themes=JSON.parse(require('node:child_process').execFileSync('python3',['-c',`import glob,json,zipfile,pathlib
+print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme.json"))["widgets"] for p in glob.glob("themes/*.cjtheme")}))`]));
+ const edits={};
+ let revision=0;
+
  const files=['magma','north','pulsar','telemetry'];
  const framePath=()=>path.join(out,files[state.scene]+((state.scene<2)===(state.w>state.h)?'':state.w>state.h?'-landscape':'-portrait')+'-wire.png');
  await p.exposeFunction('requestNative',async arg=>{
   const m=JSON.parse(arg);sent.push(m.cmd);
   switch(m.cmd){
+   case 'editing':{
+    const key=path.basename(framePath(),'-wire.png');
+    state.editor=m.enabled?{key,base:{background:100,layers:themes[key].map(widget=>({widget,opacity:100,font:'russo',plot:'line',weight:3,span:60}))},design:edits[key],revision}:null;
+    break;
+   }
+   case 'saveDesign':assert.equal(m.key,state.editor.key);state.editor.design=edits[m.key]=m.design;state.editor.revision=++revision;break;
+   case 'cycle':state.cycle=m.cycle;break;
+
    case 'scene': Object.assign(state,{scene:m.id,name:['Магма','Север','Пульсар','Телеметрия'][m.id],seq:state.seq+1}); break;
    case 'layout':Object.assign(state,{scene:3,slots:m.slots,name:'Телеметрия',seq:state.seq+1});break;
    case 'black':state.black=m.enabled;state.seq++;break;
@@ -40,6 +53,7 @@ const out=path.resolve(process.argv[2]);
  await p.route(app+'**',async r=>{
     const f=new URL(r.request().url()).pathname.slice(1);
     if(f==='state')return r.fulfill({json:{...state,bytes:fs.statSync(framePath()).size}});
+    if(f==='motion'){motionFrames++;return r.fulfill({path:framePath()})}
     if(f==='preview'||f==='frame')return r.fulfill({path:framePath()});
     if(['','ui.css','app.js','RussoOne.ttf'].includes(f))return r.fulfill({path:'ui/'+(f||'index.html')});
     return r.fulfill({status:404});
@@ -134,10 +148,46 @@ const out=path.resolve(process.argv[2]);
     const overflow=await p.evaluate(()=>document.body.scrollHeight-innerHeight); console.log(width,height,id,overflow);assert(overflow<=1);
    }
  }
+ await p.setViewportSize({width:1220,height:800});
+ await p.click('#cycle');await p.check('#cycleEnabled');await p.fill('#seconds','10');
+ await p.uncheck('#rotation input[value="1"]');await p.click('#cycleApply');
+ await p.waitForFunction(()=>view.cycle?.seconds===10);assert.deepEqual(state.cycle.scenes,[0,2,3]);
+ await p.click('#motion');await p.waitForFunction(()=>frameCounter>2);assert(motionFrames>=2);
+ await p.click('#zoom');await p.waitForFunction(()=>document.querySelector('#bigFrame').src.includes('full=1'));
+ await p.click('#close');await p.click('#motion');
+ await p.click('#studio');await p.waitForSelector('#layerList .current');
+ const original=await p.locator('#layerList>div').count();
+ await p.click('#addLayer');await p.selectOption('#kind','chart');await p.click('#insertLayer');
+ await p.selectOption('#plot','area');await p.selectOption('#span','30');await p.fill('#weight','6');await p.press('#weight','Tab');
+ await p.selectOption('#source','GPULOAD');
+ await p.focus('#alpha');await p.keyboard.press('ArrowLeft');
+ await p.waitForFunction(()=>unsaved);
+ const beforeDrag=await p.evaluate(()=>currentLayer().widget.y);
+ const selectionRect=await p.locator('#outline').boundingBox();
+ const origin=[selectionRect.x+selectionRect.width/2,selectionRect.y+selectionRect.height/2];
+ await p.mouse.move(...origin);await p.mouse.down();await p.mouse.move(origin[0]+5,origin[1]-22,{steps:5});await p.mouse.up();
+ await p.waitForFunction(y=>currentLayer().widget.y!==y,beforeDrag);
+ assert(!await p.isVisible('#large'));
+ await p.screenshot({path:out+'/layers.png'});
+ await p.click('#below');await p.click('#above');await p.click('#copyLayer');await p.click('#removeLayer');
+ assert.equal(await p.locator('#layerList>div').count(),original+1);
+ await p.click('#saveDesign');await p.waitForFunction(()=>!unsaved&&!saving);
+ const chart=state.editor.design.layers.at(-1);assert.equal(chart.opacity,99);assert.equal(chart.plot,'area');assert.equal(chart.weight,6);
+ await p.click('#addLayer');await p.selectOption('#kind','text');await p.click('#insertLayer');
+ await p.selectOption('#font','mono');await p.fill('#size','41');await p.press('#size','Tab');
+ await p.waitForFunction(()=>currentLayer().widget.kind.text.size===41);
+ await p.setViewportSize({width:780,height:540});await p.screenshot({path:out+'/layers-small.png'});
+ await p.click('#revert');await p.click('#studio');
+ await p.selectOption('#orientation','landscape');await p.waitForFunction(()=>view.w>view.h);
+ await p.setViewportSize({width:1360,height:768});await p.click('#studio');await p.waitForSelector('#layerList .current');
+ await p.click('#addLayer');await p.selectOption('#kind','text');await p.click('#insertLayer');
+ await p.screenshot({path:out+'/layers-wide.png'});
+ await p.click('[data-tab=screen]');await p.click('#discard button[value=leave]');
+ await p.waitForFunction(()=>!editing);
  const samples=await p.evaluate(async()=>{
   const results=[];for(let i=0;i<30;i++){
    await new Promise(requestAnimationFrame);const t=performance.now();
-   document.querySelectorAll('nav button')[i%3].click();await new Promise(requestAnimationFrame);results.push(performance.now()-t);
+   document.querySelectorAll('nav [data-tab]')[i%3].click();await new Promise(requestAnimationFrame);results.push(performance.now()-t);
   }return results.sort((a,b)=>a-b)
  });
  console.log('tab click to next RAF ms', samples[15],samples[28],samples[29]);

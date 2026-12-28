@@ -1,3 +1,4 @@
+use crate::studio::{Design, Face, Plot};
 use crate::{
     data,
     theme::{Kind, Result, Rgb, Theme},
@@ -18,22 +19,25 @@ pub struct Engine {
     portrait: Vec<u8>,
     rotated: bool,
     font: Font,
-    cache: HashMap<(u16, char), Glyph>,
+    pub design: Option<Design>,
+    fonts: HashMap<Face, Font>,
+    original: Vec<crate::theme::Widget>,
+    cache: HashMap<(Face, u16, char), Glyph>,
     history: HashMap<String, VecDeque<u16>>,
     last: Vec<String>,
     levels: HashMap<String, (f32, f32)>,
 }
-fn paint(c: Rgb) -> Paint<'static> {
+fn paint(c: (Rgb, u8)) -> Paint<'static> {
     let mut p = Paint::default();
-    p.set_color_rgba8(c[0], c[1], c[2], 255);
+    p.set_color_rgba8(c.0[0], c.0[1], c.0[2], c.1);
     p
 }
-fn rect(dst: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Rgb) {
+fn rect(dst: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: (Rgb, u8)) {
     if let Some(r) = Rect::from_xywh(x, y, w, h) {
         dst.fill_rect(r, &paint(c), Transform::identity(), None);
     }
 }
-fn stroke(dst: &mut Pixmap, b: PathBuilder, c: Rgb, width: f32) {
+fn stroke(dst: &mut Pixmap, b: PathBuilder, c: (Rgb, u8), width: f32) {
     if let Some(path) = b.finish() {
         dst.stroke_path(
             &path,
@@ -47,7 +51,7 @@ fn stroke(dst: &mut Pixmap, b: PathBuilder, c: Rgb, width: f32) {
         );
     }
 }
-fn arc(dst: &mut Pixmap, x: f32, y: f32, r: f32, th: f32, c: Rgb, start: f32, end: f32) {
+fn arc(dst: &mut Pixmap, x: f32, y: f32, r: f32, th: f32, c: (Rgb, u8), start: f32, end: f32) {
     let mut b = PathBuilder::new();
     let n = (((end - start) * r * 3.).ceil() as usize).max(2);
     for j in 0..=n {
@@ -68,6 +72,9 @@ impl Engine {
     }
     pub fn from_parts(theme: Theme, bg: Pixmap) -> Self {
         Self {
+            original: theme.widgets.clone(),
+            design: None,
+            fonts: HashMap::new(),
             theme,
             buf: bg.clone(),
             bg,
@@ -242,6 +249,55 @@ impl Engine {
         }
         self.last.clear();
     }
+    pub fn customize(&mut self, design: Option<Design>) -> Result<()> {
+        if self.design == design {
+            return Ok(());
+        }
+        if let Some(d) = &design {
+            if !d.valid(&self.theme) {
+                return Err("Проверьте размер и положение слоёв".into());
+            }
+            self.theme.widgets = d.layers.iter().map(|l| l.widget.clone()).collect();
+            for layer in &d.layers {
+                let name = match layer.font {
+                    Face::Russo => continue,
+                    Face::Segoe => "segoeui.ttf",
+                    Face::Mono => "consola.ttf",
+                    Face::Bold => "arialbd.ttf",
+                };
+                if self.fonts.contains_key(&layer.font) {
+                    continue;
+                }
+                if let Some(dir) = std::env::var_os("WINDIR") {
+                    if let Some(font) = crate::settings::read(
+                        &std::path::PathBuf::from(dir).join("Fonts").join(name),
+                        8 * 1024 * 1024,
+                    )
+                    .and_then(|b| Font::from_bytes(b, Default::default()).ok())
+                    {
+                        self.fonts.insert(layer.font, font);
+                    }
+                }
+            }
+        } else {
+            self.theme.widgets.clone_from(&self.original)
+        }
+        // Forget samples for deleted plots, but preserve their history on a move or style edit.
+        self.history.retain(|name, _| {
+            self.theme
+                .widgets
+                .iter()
+                .any(|w| w.sensor == *name && matches!(w.kind, Kind::Chart { .. }))
+        });
+        self.levels.retain(|name, _| {
+            self.theme.widgets.iter().any(|w| {
+                w.sensor == *name && matches!(w.kind, Kind::Bar { .. } | Kind::Ring { .. })
+            })
+        });
+        self.design = design;
+        self.last.clear();
+        Ok(())
+    }
     pub fn update(&mut self, d: &Value) -> bool {
         self.paint_sample(d, true, 1.)
     }
@@ -291,9 +347,31 @@ impl Engine {
             }
         }
         self.last = sig;
-        self.buf.data_mut().copy_from_slice(self.bg.data());
+        let opacity = self.design.as_ref().map_or(100, |d| d.background);
+        if opacity == 100 {
+            self.buf.data_mut().copy_from_slice(self.bg.data());
+        } else {
+            for (p, src) in self
+                .buf
+                .data_mut()
+                .chunks_exact_mut(4)
+                .zip(self.bg.data().chunks_exact(4))
+            {
+                for k in 0..3 {
+                    p[k] = (src[k] as u16 * opacity as u16 / 100) as u8
+                }
+                p[3] = 255;
+            }
+        }
         for (i, w) in self.theme.widgets.iter().enumerate() {
-            let (x, y, c) = (w.x as f32, w.y as f32, w.color);
+            let layer = self.design.as_ref().map(|d| &d.layers[i]);
+            let alpha = layer.map_or(255, |l| (l.opacity as u16 * 255 / 100) as u8);
+            if alpha == 0 {
+                continue;
+            }
+            let face = layer.map_or(Face::Russo, |l| l.font);
+            let font = self.fonts.get(&face).unwrap_or(&self.font);
+            let (x, y, c) = (w.x as f32, w.y as f32, (w.color, alpha));
             let ratio = self.levels.get(&w.sensor).map_or(0., |(from, to)| {
                 (from + (to - from) * progress).round() / 100.
             });
@@ -308,14 +386,14 @@ impl Engine {
                     let mut size = size;
                     let width: f32 = s
                         .chars()
-                        .map(|ch| self.font.metrics(ch, size as f32).advance_width)
+                        .map(|ch| font.metrics(ch, size as f32).advance_width)
                         .sum();
                     if max_width != 0 && width > max_width as f32 {
                         size = ((size as f32 * max_width as f32 / width) as u16).max(7)
                     }
                     let mut left = x - s
                         .chars()
-                        .map(|ch| self.font.metrics(ch, size as f32).advance_width)
+                        .map(|ch| font.metrics(ch, size as f32).advance_width)
                         .sum::<f32>()
                         * align as f32
                         * 0.5;
@@ -325,8 +403,8 @@ impl Engine {
                     let (pw, ph) = (self.buf.width() as i32, self.buf.height() as i32);
                     let dst = self.buf.data_mut();
                     for ch in s.chars() {
-                        let g = self.cache.entry((size, ch)).or_insert_with(|| {
-                            let (m, alpha) = self.font.rasterize(ch, size as f32);
+                        let g = self.cache.entry((face, size, ch)).or_insert_with(|| {
+                            let (m, alpha) = font.rasterize(ch, size as f32);
                             Glyph { m, alpha }
                         });
                         let m = g.m;
@@ -342,15 +420,15 @@ impl Engine {
                                 if xx < 0 || xx >= pw {
                                     continue;
                                 }
-                                let a = g.alpha[row * m.width + col] as u16;
+                                let a = g.alpha[row * m.width + col] as u16 * alpha as u16 / 255;
                                 if a == 0 {
                                     continue;
                                 }
                                 let pos = ((yy * pw + xx) * 4) as usize;
                                 for k in 0..3 {
                                     dst[pos + k] =
-                                        ((dst[pos + k] as u16 * (255 - a) + c[k] as u16 * a) / 255)
-                                            as u8;
+                                        ((dst[pos + k] as u16 * (255 - a) + c.0[k] as u16 * a)
+                                            / 255) as u8;
                                 }
                             }
                         }
@@ -364,7 +442,7 @@ impl Engine {
                     reverse,
                 } => {
                     let len = width as f32;
-                    rect(&mut self.buf, x, y, len, height as f32, track);
+                    rect(&mut self.buf, x, y, len, height as f32, (track, alpha));
                     rect(
                         &mut self.buf,
                         x + if reverse { len * (1. - ratio) } else { 0. },
@@ -388,7 +466,7 @@ impl Engine {
                             let col = if (j as f32) < (count * ratio).round() {
                                 c
                             } else {
-                                track
+                                (track, alpha)
                             };
                             arc(
                                 &mut self.buf,
@@ -402,14 +480,23 @@ impl Engine {
                             )
                         }
                     } else {
-                        arc(&mut self.buf, x, y, r, th, track, 0., 1.);
+                        arc(&mut self.buf, x, y, r, th, (track, alpha), 0., 1.);
                         if ratio > 0. {
                             arc(&mut self.buf, x, y, r, th, c, 0., ratio)
                         }
                     }
                 }
                 Kind::Chart { width, height } => {
-                    let h = &self.history[&w.sensor];
+                    let history = &self.history[&w.sensor];
+                    let span = layer.map_or(60, |l| l.span as usize);
+                    let weight = layer.map_or(3., |l| l.weight as f32);
+                    let plot = layer.map_or(Plot::Line, |l| l.plot);
+                    let h: Vec<_> = history
+                        .iter()
+                        .skip(history.len().saturating_sub(span))
+                        .copied()
+                        .collect();
+                    let mut right = x;
                     let max = (*h.iter().max().unwrap_or(&0)).max(100) as f32;
                     let mut b = PathBuilder::new();
                     for (n, v) in h.iter().enumerate() {
@@ -419,23 +506,51 @@ impl Engine {
                             let t = 1. - progress;
                             if n + 1 == h.len() {
                                 reading += (h[n - 1] as f32 - reading) * t;
-                                if h.len() < 60 {
+                                if h.len() < span {
                                     pos -= t;
                                 }
-                            } else if h.len() == 60 {
+                            } else if h.len() == span {
                                 pos += t;
                             }
                         }
-                        let xx = x + width as f32 * pos / 59.;
+                        let xx = x + width as f32 * pos / (span - 1) as f32;
                         let yy = y + height as f32 * (1. - reading / max);
+                        right = xx;
+                        if plot == Plot::Bars {
+                            let bw = weight.min(width as f32 / span as f32);
+                            rect(
+                                &mut self.buf,
+                                xx.min(x + width as f32 - bw),
+                                yy,
+                                bw,
+                                (y + height as f32 - yy).max(0.),
+                                c,
+                            );
+                            continue;
+                        }
                         if n == 0 {
                             b.move_to(xx, yy)
                         } else {
                             b.line_to(xx, yy)
                         }
                     }
-                    if h.len() > 1 {
-                        stroke(&mut self.buf, b, c, 3.)
+                    if h.len() > 1 && plot != Plot::Bars {
+                        if plot == Plot::Area {
+                            let mut area = b.clone();
+                            area.line_to(right, y + height as f32);
+                            area.line_to(x, y + height as f32);
+                            area.close();
+                            if let Some(path) = area.finish() {
+                                self.buf.fill_path(
+                                    &path,
+                                    &paint((w.color, alpha / 3)),
+                                    FillRule::Winding,
+                                    Transform::identity(),
+                                    None,
+                                );
+                            }
+                        }
+                        stroke(&mut self.buf, b, c, weight)
                     }
                 }
             }
@@ -817,5 +932,79 @@ fn contour_loops_without_covering_the_center() {
             )
             .unwrap();
         }
+    }
+}
+
+#[test]
+fn layer_opacity_order_and_restore() {
+    use crate::studio::Design;
+    let mut scene = Engine::new(crate::builtin(0, false).unwrap()).unwrap();
+    let sample = crate::data::sample(1);
+    scene.update(&sample);
+    let initial = scene.screen_rgba().to_vec();
+    let mut d = Design::from_theme(&scene.theme);
+    d.background = 0;
+    let mut l = d.layers[0].clone();
+    l.widget.sensor = "CPULOAD".into();
+    l.widget.x = 10;
+    l.widget.y = 10;
+    l.widget.kind = Kind::Bar {
+        width: 200,
+        height: 28,
+        track: [0, 0, 0],
+        reverse: false,
+    };
+    l.widget.color = [255, 0, 0];
+    l.opacity = 50;
+    d.layers = vec![l.clone()];
+    let at = (480 * 18 + 16) * 4;
+    let pixel = |scene: &Engine| scene.screen_rgba()[at..at + 3].to_vec();
+    scene.customize(Some(d.clone())).unwrap();
+    scene.update(&sample);
+    assert!((125..=129).contains(&pixel(&scene)[0]));
+    l.widget.color = [0, 255, 0];
+    l.opacity = 100;
+    d.layers.push(l);
+    scene.customize(Some(d.clone())).unwrap();
+    scene.update(&sample);
+    assert_eq!(pixel(&scene), vec![0, 255, 0]);
+    d.layers.reverse();
+    scene.customize(Some(d.clone())).unwrap();
+    scene.update(&sample);
+    assert!(pixel(&scene)[1] < 200);
+    for l in &mut d.layers {
+        l.opacity = 0
+    }
+    scene.customize(Some(d)).unwrap();
+    scene.update(&sample);
+    assert_eq!(pixel(&scene), vec![0, 0, 0]);
+    scene.customize(None).unwrap();
+    scene.update(&sample);
+    assert!(scene.screen_rgba() == initial);
+}
+#[test]
+fn chart_modes_are_distinct() {
+    let mut e = Engine::new(crate::builtin(2, false).unwrap()).unwrap();
+    let mut d = Design::from_theme(&e.theme);
+    d.layers.truncate(1);
+    let layer = &mut d.layers[0];
+    layer.widget.kind = Kind::Chart {
+        width: 320,
+        height: 140,
+    };
+    layer.widget.sensor = "CPULOAD".into();
+    layer.widget.x = 12;
+    layer.widget.y = 300;
+    let mut prev = Vec::new();
+    for plot in [Plot::Line, Plot::Area, Plot::Bars] {
+        d.layers[0].plot = plot;
+        e.customize(Some(d.clone())).unwrap();
+        for n in 0..60 {
+            e.update(&crate::data::sample(n));
+        }
+        assert!(prev
+            .iter()
+            .all(|other: &Vec<u8>| other.as_slice() != e.screen_rgba()));
+        prev.push(e.screen_rgba().to_vec());
     }
 }

@@ -14,6 +14,8 @@ mod host;
 #[cfg(all(windows, feature = "video-probe"))]
 mod media;
 mod metrics;
+#[cfg(windows)]
+mod motion;
 #[cfg(all(windows, feature = "video-probe"))]
 mod movie;
 #[cfg(windows)]
@@ -31,6 +33,7 @@ mod settings;
 #[cfg(windows)]
 mod shell;
 mod stream;
+mod studio;
 mod theme;
 #[cfg(any(feature = "video-probe", test))]
 mod video;

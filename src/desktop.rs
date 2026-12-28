@@ -1,4 +1,5 @@
 use crate::stream::{Options, OutputMode};
+use crate::studio::{self, Cycle, Design, Studio};
 use crate::{data, metrics, output, panel, Engine, SCENES};
 use crate::{
     recovery::{Mode, Recovery},
@@ -28,6 +29,22 @@ use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 #[derive(Deserialize, Debug)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 enum Cmd {
+    Confirming {
+        enabled: bool,
+    },
+    Editing {
+        enabled: bool,
+    },
+    Draft {
+        design: Option<Design>,
+    },
+    SaveDesign {
+        key: String,
+        design: Design,
+    },
+    Cycle {
+        cycle: Cycle,
+    },
     Scene {
         id: usize,
     },
@@ -83,6 +100,8 @@ enum Notify {
 }
 #[derive(Default)]
 struct Preview {
+    sample: Arc<Vec<u8>>,
+    draft: Option<Arc<Design>>,
     state: Vec<u8>,
     frame: Arc<Vec<u8>>,
     thumbnail: Arc<Vec<u8>>,
@@ -118,6 +137,15 @@ fn worker(
             current = 2;
             Engine::new(crate::builtin(2, landscape).unwrap()).unwrap()
         });
+    let mut studio = Studio::load();
+    let mut editing = false;
+    let mut confirming = false;
+    let mut generation = 0u64;
+    let mut revision = 0u64;
+    let mut key = studio::key(current, engine.theme.landscape());
+    let mut base = Design::from_theme(&engine.theme);
+    let _ = engine.customize(studio.designs.get(&key).cloned());
+    let mut cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
     let mut startup = shell::startup();
     let mut inspect = false;
     let mut recovery = Recovery::default();
@@ -165,6 +193,16 @@ fn worker(
         if let Some(deadline) = recovery.deadline {
             wait = wait.min(deadline.saturating_duration_since(Instant::now()));
         }
+        let rotating = active
+            && !editing
+            && !confirming
+            && matches!(mode, Mode::Idle | Mode::Live)
+            && !resume
+            && studio.cycle.next(current).is_some();
+        if rotating {
+            wait = wait.min(cycle_at.saturating_duration_since(Instant::now()));
+        }
+        let mut automatic = false;
         match rx.recv_timeout(wait) {
             Err(RecvTimeoutError::Disconnected) => break,
             Ok(Cmd::Quit) => {
@@ -183,7 +221,11 @@ fn worker(
             Ok(cmd) => {
                 if !matches!(
                     cmd,
-                    Cmd::Complete(_) | Cmd::Visible { .. } | Cmd::Inspect { .. }
+                    Cmd::Complete(_)
+                        | Cmd::Visible { .. }
+                        | Cmd::Inspect { .. }
+                        | Cmd::Editing { .. }
+                        | Cmd::Draft { .. }
                 ) {
                     note.clear();
                 }
@@ -256,6 +298,63 @@ fn worker(
                             }
                         }
                     }
+                    Cmd::Confirming { enabled } => {
+                        confirming = enabled;
+                        cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
+                    }
+                    Cmd::Editing { enabled } => {
+                        editing = enabled && !compact;
+                        shared.lock().unwrap().draft = None;
+                        cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
+                        next = Instant::now();
+                    }
+                    Cmd::Draft { design } if editing => {
+                        if design.as_ref().is_none_or(|d| d.valid(&engine.theme)) {
+                            shared.lock().unwrap().draft = design.map(Arc::new);
+                        }
+                        continue;
+                    }
+                    Cmd::SaveDesign {
+                        key: target,
+                        design,
+                    } if editing && !compact => {
+                        if target != key || !design.valid(&engine.theme) {
+                            note = "Проверьте границы и размеры слоёв".into();
+                        } else {
+                            let mut changed = studio.clone();
+                            if design == base {
+                                changed.designs.remove(&key);
+                            } else {
+                                changed.designs.insert(key.clone(), design);
+                            }
+                            if changed.save().is_ok() {
+                                studio = changed;
+                                let _ = engine.customize(studio.designs.get(&key).cloned());
+                                revision += 1;
+                                shared.lock().unwrap().draft = None;
+                                note = "Слои сохранены".into();
+                                force = true;
+                            } else {
+                                note = "Не удалось сохранить слои".into();
+                            }
+                        }
+                    }
+                    Cmd::Cycle { cycle } if cycle.valid() => {
+                        let mut changed = studio.clone();
+                        changed.cycle = cycle;
+                        if changed.save().is_ok() {
+                            studio = changed;
+                            cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
+                            note = if studio.cycle.enabled {
+                                "Автосмена включена"
+                            } else {
+                                "Автосмена выключена"
+                            }
+                            .into();
+                        } else {
+                            note = "Не удалось сохранить автосмену".into();
+                        }
+                    }
                     Cmd::Black { enabled }
                         if current < SCENES.len()
                             && !matches!(mode, Mode::Once | Mode::Stopping) =>
@@ -284,6 +383,8 @@ fn worker(
                         match settings::choose_movie() {
                             Ok(true) => {
                                 has_movie = true;
+                                generation += 1;
+                                next = Instant::now();
                                 video.background = crate::stream::Background::Movie;
                                 if video.mode == OutputMode::Still {
                                     video.mode = OutputMode::Auto;
@@ -298,6 +399,7 @@ fn worker(
                     Cmd::Video { options } if mode == Mode::Idle && !compact && options.valid() => {
                         dirty = video != options;
                         video = options;
+                        next = Instant::now();
                         status = output::Status::default();
                     }
                     Cmd::Startup { enabled } => {
@@ -310,6 +412,9 @@ fn worker(
                         visible = value;
                         if !visible {
                             inspect = false;
+                            editing = false;
+                            confirming = false;
+                            shared.lock().unwrap().draft = None;
                             continue;
                         }
                         force = true;
@@ -337,6 +442,7 @@ fn worker(
                         count = count_models(compact);
                     }
                     Cmd::Scene { id } if mode != Mode::Once => {
+                        cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
                         if let Some(b) = crate::builtin(id, landscape) {
                             if id != current {
                                 imported = Some((id, Engine::new(b)));
@@ -359,6 +465,16 @@ fn worker(
                                     return Engine::new(&b).map(|engine| (id, engine));
                                 }
                                 let e = Engine::new(&b)?;
+                                if settings::imported().as_deref() != Some(&b) {
+                                    let mut changed = studio.clone();
+                                    changed
+                                        .designs
+                                        .remove(&studio::key(SCENES.len(), e.theme.landscape()));
+                                    changed
+                                        .save()
+                                        .map_err(|_| "Не удалось сохранить профиль".to_string())?;
+                                    studio = changed;
+                                }
                                 settings::save("imported.cjtheme", &b)
                                     .map_err(|_| "Не удалось сохранить файл темы".to_owned())?;
                                 Ok((SCENES.len(), e))
@@ -416,15 +532,37 @@ fn worker(
                 }
             }
         }
+        if rotating
+            && !editing
+            && !confirming
+            && imported.is_none()
+            && !quitting
+            && !dirty
+            && matches!(mode, Mode::Idle | Mode::Live)
+            && Instant::now() >= cycle_at
+        {
+            if let Some(id) = studio.cycle.next(current) {
+                automatic = true;
+                imported = Some((id, Engine::new(crate::builtin(id, landscape).unwrap())));
+            }
+        }
         if let Some((id, result)) = imported {
+            cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
             match result {
                 Ok(e) => {
-                    dirty = true;
+                    dirty = !automatic;
                     if id < SCENES.len() {
                         landscape = e.theme.landscape();
                     }
                     current = id;
                     engine = e;
+                    if id == SCENES.len() {
+                        generation += 1;
+                    }
+                    key = studio::key(id, engine.theme.landscape());
+                    base = Design::from_theme(&engine.theme);
+                    let _ = engine.customize(studio.designs.get(&key).cloned());
+                    shared.lock().unwrap().draft = None;
                     prefer_jpeg = false;
                     force = true
                 }
@@ -480,23 +618,34 @@ fn worker(
             let needs = |prefix: &str| {
                 wants(prefix) || (dashboard && slots.iter().any(|s| s.starts_with(prefix)))
             };
-            let detail = inspect || dashboard || current == 4;
+            let detail = inspect || editing || dashboard || current == 4;
             let network = visible || needs("NET") || needs("DOWN") || needs("UPSPEED");
             let host = visible || network || detail || needs("CPU") || needs("RAM");
-            system.extended = inspect || needs("AMD") || needs("INTEL") || needs("HW_");
+            system.extended = inspect
+                || (editing
+                    && slots.iter().any(|v| {
+                        v.starts_with("AMD") || v.starts_with("INTEL") || v.starts_with("HW_")
+                    }))
+                || needs("AMD")
+                || needs("INTEL")
+                || needs("HW_");
             latest = system.capture(
                 visible || needs("GPU"),
                 host,
                 network,
                 detail,
-                inspect || needs("DISK"),
+                inspect || editing || needs("DISK"),
                 inspect || needs("GPURX") || needs("GPUTX"),
             );
             data::clock(&mut latest, engine.theme.seconds);
             if detail {
                 metrics::attach(&mut latest, &slots)
             }
-            if !compact && mode == Mode::Live && video.mode != OutputMode::Still {
+            if !compact && (visible || (mode == Mode::Live && video.mode != OutputMode::Still)) {
+                if let Some(style) = &engine.design {
+                    latest["_design"] = json!(style);
+                }
+                latest["_generation"] = json!(generation);
                 source = Arc::new(
                     serde_json::to_vec(&(
                         current,
@@ -509,6 +658,13 @@ fn worker(
                     ))
                     .unwrap(),
                 );
+            }
+            if visible {
+                shared.lock().unwrap().sample = source.clone();
+            }
+            if let Some(obj) = latest.as_object_mut() {
+                obj.remove("_design");
+                obj.remove("_generation");
             }
             sample += 1;
             sample_us = at.elapsed().as_micros();
@@ -631,7 +787,9 @@ fn worker(
         }
         let size = shared.lock().unwrap().frame.len();
         let shown = mini.as_ref().unwrap_or(&engine);
-        let state = json!({"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
+        let editor = editing
+            .then(|| json!({"key":key,"base":base,"design":engine.design,"revision":revision}));
+        let state = json!({"editor":editor,"cycle":studio.cycle,"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
             "seq":sequence,"scene":current,"ms":interval,"brightness":brightness,"flip":flip,
             "count":count,"vendor":vendor,"canReconnect":recovery.can_release(mode)&&!resume,"live":matches!(mode,Mode::Live|Mode::Waiting|Mode::Releasing),"waiting":matches!(mode,Mode::Waiting|Mode::Releasing) || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
             "pending":mode==Mode::Once||mode==Mode::Stopping,"busy":busy,"sample":sample,"sampleUs":sample_us,
@@ -659,9 +817,17 @@ fn open(
     proxy: EventLoopProxy<Notify>,
 ) -> (WebView, WebContext) {
     let mut ctx = WebContext::new(Some(profile));
+    let motion = crate::motion::spawn();
     let web=WebViewBuilder::with_web_context(&mut ctx)
         .with_additional_browser_args("--disable-gpu --disable-software-rasterizer --disable-background-networking --disable-extensions")
-        .with_custom_protocol("display".into(),move |_,req|{
+        .with_asynchronous_custom_protocol("display".into(),move |_,req,responder|{
+            if req.uri().path()=="/motion" {
+                let v=shared.lock().unwrap();
+                let r=crate::motion::Request{sample:v.sample.clone(),draft:v.draft.clone(),full:req.uri().query().is_some_and(|s|s.starts_with("full=1")),reply:responder};
+                drop(v);
+                if let Err(e)=motion.try_send(r){match e{mpsc::TrySendError::Full(r)|mpsc::TrySendError::Disconnected(r)=>r.finish(None)}}
+                return;
+            }
             let (mut status,mut mime,mut body)=(200,"text/html; charset=utf-8",Cow::<[u8]>::Borrowed(include_bytes!("../ui/index.html")));
             match req.uri().path(){
                 "/"=>{}
@@ -672,11 +838,11 @@ fn open(
                 "/frame"|"/preview"=>{let v=shared.lock().unwrap();let f=if req.uri().path()=="/preview"{v.thumbnail.clone()}else{v.frame.clone()};drop(v);mime=if f.first()==Some(&255){"image/jpeg"}else{"image/png"};body=Cow::Owned(f.as_ref().clone());}
                 _=>{status=404;body=Cow::Borrowed(b"");}
             }
-            wry::http::Response::builder().status(status)
+            responder.respond(wry::http::Response::builder().status(status)
                 .header("Content-Type",mime).header("Cache-Control","no-store")
                 .header("X-Content-Type-Options","nosniff")
                 .header("Content-Security-Policy","default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'")
-                .body(body).unwrap()
+                .body(body).unwrap())
         })
         .with_url("display://localhost/").with_background_color((12,15,20,255))
         .with_new_window_req_handler(|_|false)
