@@ -8,20 +8,24 @@ use std::{
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
+    pub video: crate::stream::Options,
     pub scene: usize,
     pub brightness: u8,
     pub interval: u64,
     pub flip: bool,
+    pub black: bool,
     pub landscape: bool,
     pub slots: metrics::Slots,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            video: Default::default(),
             scene: 2,
             brightness: 40,
             interval: 1000,
             flip: false,
+            black: false,
             landscape: false,
             slots: metrics::defaults(),
         }
@@ -69,6 +73,9 @@ impl Settings {
                     ..Self::default()
                 }
             });
+        if !s.video.valid() {
+            s.video = Default::default();
+        }
         if s.scene > SCENES.len() {
             s.scene = 2
         }
@@ -100,6 +107,7 @@ fn profile_round_trip() {
     s.interval = 250;
     s.brightness = 66;
     s.flip = true;
+    s.black = true;
     s.landscape = true;
     write(&dir, "settings.json", &serde_json::to_vec(&s).unwrap()).unwrap();
     assert_eq!(Settings::load(&dir), s);

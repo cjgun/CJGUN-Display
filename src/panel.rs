@@ -37,6 +37,7 @@ pub fn count() -> Result<usize> {
 }
 pub struct Panel {
     jpeg_layer: bool,
+    streaming: bool,
     out: Endpoint<Bulk, Out>,
     input: Endpoint<Bulk, In>,
 }
@@ -60,7 +61,7 @@ fn drain_pending(mut read: impl FnMut(Duration) -> ReadResult) -> Result<()> {
     Err("Панель продолжает отправлять данные. Проверьте другие программы.".into())
 }
 
-fn await_reply(op: u8, mut read: impl FnMut(Duration) -> ReadResult) -> Result<()> {
+fn await_reply(op: u8, mut read: impl FnMut(Duration) -> ReadResult) -> Result<u8> {
     let deadline = Instant::now() + TIMEOUT;
     let mut previous = None;
     for _ in 0..MAX_READS {
@@ -89,7 +90,7 @@ fn await_reply(op: u8, mut read: impl FnMut(Duration) -> ReadResult) -> Result<(
         if !ok(&reply, op) {
             return Err(format!("Панель отклонила команду {op}. Код {}", reply[1]));
         }
-        return Ok(());
+        return Ok(reply[8]);
     }
     Err(match previous {
         Some(id) => format!("Нет ответа на команду {op}. Получен ответ на команду {id}"),
@@ -122,6 +123,7 @@ impl Panel {
             .map_err(|_| "Панель занята. Проверьте другие копии Display и TURZX.")?;
         let mut panel = Self {
             jpeg_layer: false,
+            streaming: false,
             out: i.endpoint::<Bulk, Out>(1).map_err(|e| e.to_string())?,
             input: i.endpoint::<Bulk, In>(0x81).map_err(|e| e.to_string())?,
         };
@@ -136,6 +138,9 @@ impl Panel {
             .into_result()
     }
     fn command(&mut self, op: u8, arg: [u8; 4], payload: &[u8]) -> Result<()> {
+        self.exchange(op, arg, payload).map(|_| ())
+    }
+    fn exchange(&mut self, op: u8, arg: [u8; 4], payload: &[u8]) -> Result<u8> {
         let now = Local::now();
         let ms = now.num_seconds_from_midnight() * 1000 + now.nanosecond() / 1_000_000;
         let mut buf = Vec::with_capacity(512 + payload.len());
@@ -148,6 +153,52 @@ impl Panel {
             return Err("Кадр передан не полностью".into());
         }
         await_reply(op, |timeout| self.read_packet(timeout))
+    }
+    pub fn begin_stream(&mut self, fps: u32) -> Result<()> {
+        if !matches!(fps, 10 | 15 | 20 | 30) {
+            return Err("Недопустимая частота".into());
+        }
+        self.command(111, [0; 4], &[])?;
+        self.command(112, [0; 4], &[])?;
+        self.clear_overlay()?;
+        self.command(15, [fps as u8, 0, 0, 0], &[])?;
+        self.streaming = true;
+        Ok(())
+    }
+    pub fn send_video(&mut self, bytes: &[u8]) -> Result<u8> {
+        if !self.streaming || !crate::stream::valid_frame(bytes, false) {
+            return Err("Некорректный кадр H.264".into());
+        }
+        let mut depth = 0;
+        for chunk in bytes.chunks(crate::stream::BLOCK) {
+            let limit = Instant::now() + Duration::from_millis(1200);
+            depth = self.exchange(122, [0; 4], &[])?;
+            while depth > 2 {
+                if Instant::now() >= limit {
+                    return Err("Очередь видео не освобождается".into());
+                }
+                std::thread::sleep(Duration::from_millis(16));
+                depth = self.exchange(122, [0; 4], &[])?;
+            }
+            self.command(121, (chunk.len() as u32).to_be_bytes(), chunk)?;
+        }
+        Ok(depth)
+    }
+    pub fn end_stream(&mut self) -> Result<()> {
+        if !self.streaming {
+            return Ok(());
+        }
+        self.streaming = false;
+        let stop = self.command(123, [0; 4], &[]);
+        let clear = self.command(111, [0; 4], &[]);
+        stop.and(clear)
+    }
+    fn clear_overlay(&mut self) -> Result<()> {
+        let clear = tiny_skia::Pixmap::new(480, 1920)
+            .unwrap()
+            .encode_png()
+            .unwrap();
+        self.command(102, (clear.len() as u32).to_be_bytes(), &clear)
     }
     pub fn brightness(&mut self, pct: u8) -> Result<()> {
         self.command(14, [pct.clamp(1, 100), 0, 0, 0], &[])
@@ -164,11 +215,7 @@ impl Panel {
             return Err("Недопустимый кадр".into());
         }
         if op == 101 && !self.jpeg_layer {
-            let clear = tiny_skia::Pixmap::new(480, 1920)
-                .unwrap()
-                .encode_png()
-                .unwrap();
-            self.command(102, (clear.len() as u32).to_be_bytes(), &clear)?;
+            self.clear_overlay()?;
         }
         self.jpeg_layer = op == 101;
         self.command(op, (b.len() as u32).to_be_bytes(), b)

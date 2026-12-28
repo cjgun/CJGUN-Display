@@ -1,3 +1,4 @@
+use crate::stream::{Options, OutputMode};
 use crate::{data, metrics, output, panel, Engine, SCENES};
 use crate::{
     recovery::{Mode, Recovery},
@@ -48,6 +49,12 @@ enum Cmd {
     Rate {
         ms: u64,
     },
+    Video {
+        options: Options,
+    },
+    Black {
+        enabled: bool,
+    },
     Flip,
     Orientation {
         landscape: bool,
@@ -65,6 +72,7 @@ enum Cmd {
     Quit,
 }
 enum Notify {
+    Done,
     Update,
     Minimize,
 }
@@ -86,8 +94,10 @@ fn worker(
     let mut system = data::System::default();
     let Settings {
         scene: mut current,
+        mut video,
         mut slots,
         mut flip,
+        mut black,
         mut landscape,
         mut interval,
         mut brightness,
@@ -118,9 +128,17 @@ fn worker(
     let mut latest = json!({});
     let mut sample_us = 0u128;
     let mut sample = 0u64;
+    let mut source = Arc::new(Vec::new());
+    let mut status = output::Status::default();
+    let mut beat = Instant::now();
+    let mut rate_start = Instant::now();
+    let mut rate_count = 0u32;
+    let mut rate = 0.0;
+    let mut quitting = false;
 
     loop {
         let mut force = false;
+        let mut quiet = false;
         let mut dirty = false;
         let mut imported = None;
         let active = visible || mode == Mode::Live;
@@ -129,13 +147,27 @@ fn worker(
         } else {
             Duration::from_secs(3600)
         };
+        if mode == Mode::Live && status.fps > 0 && !busy {
+            wait = wait.min(beat.saturating_duration_since(Instant::now()));
+        }
         if let Some(deadline) = recovery.deadline {
             wait = wait.min(deadline.saturating_duration_since(Instant::now()));
         }
         match rx.recv_timeout(wait) {
-            Err(RecvTimeoutError::Disconnected) | Ok(Cmd::Quit) => break,
+            Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Cmd::Quit) => {
+                quitting = true;
+                recovery = Recovery::default();
+                if mode == Mode::Idle {
+                    break;
+                }
+                mode = Mode::Stopping;
+            }
+            Ok(cmd) if quitting && !matches!(cmd, Cmd::Complete(_)) => continue,
 
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                quiet = true;
+            }
             Ok(cmd) => {
                 if !matches!(
                     cmd,
@@ -147,7 +179,31 @@ fn worker(
                     Cmd::Complete(result) => {
                         busy = false;
                         match result {
-                            Ok((frame, ms, closed)) => {
+                            Ok((frame, ms, closed, report)) => {
+                                quiet = status.fps > 0
+                                    && status.fps == report.fps
+                                    && mode == Mode::Live
+                                    && status.encoder == report.encoder;
+                                if report.fps != status.fps {
+                                    rate = 0.;
+                                    rate_count = 0;
+                                    rate_start = Instant::now();
+                                    if report.fps > 0 {
+                                        beat = Instant::now()
+                                            + Duration::from_secs_f64(1. / report.fps as f64);
+                                    }
+                                }
+                                status = report;
+                                if frame && status.fps > 0 {
+                                    rate_count += 1;
+                                    if rate_start.elapsed() >= Duration::from_secs(1) {
+                                        rate =
+                                            rate_count as f64 / rate_start.elapsed().as_secs_f64();
+                                        rate_start = Instant::now();
+                                        rate_count = 0;
+                                        quiet = false;
+                                    }
+                                }
                                 if frame {
                                     sent += 1;
                                     if mode == Mode::Live {
@@ -170,6 +226,7 @@ fn worker(
                                 }
                             }
                             Err(e) => {
+                                status = output::Status::default();
                                 mode = recovery.failure(mode, Instant::now());
                                 pending_frame = false;
                                 tune = false;
@@ -178,6 +235,19 @@ fn worker(
                                 count = panel::count().ok()
                             }
                         }
+                    }
+                    Cmd::Black { enabled }
+                        if current < SCENES.len()
+                            && !matches!(mode, Mode::Once | Mode::Stopping) =>
+                    {
+                        dirty = black != enabled;
+                        black = enabled;
+                        force = dirty;
+                    }
+                    Cmd::Video { options } if mode == Mode::Idle && options.valid() => {
+                        dirty = video != options;
+                        video = options;
+                        status = output::Status::default();
                     }
                     Cmd::Startup { enabled } => {
                         if !shell::set_startup(enabled) {
@@ -267,6 +337,7 @@ fn worker(
                         } else if count != Some(1) {
                             note = "Подключите одну панель TURZX".into()
                         } else {
+                            status = output::Status::default();
                             resume = false;
                             recovery = Recovery::default();
                             mode = if matches!(cmd, Cmd::Once) {
@@ -305,9 +376,11 @@ fn worker(
         if dirty
             && (Settings {
                 scene: current,
+                video,
                 landscape,
                 slots: slots.clone(),
                 flip,
+                black,
                 interval,
                 brightness,
             })
@@ -325,8 +398,12 @@ fn worker(
             mode = Mode::Live;
         }
         if force || ((visible || mode == Mode::Live) && Instant::now() >= next) {
+            quiet = false;
             let at = Instant::now();
 
+            if let Err(e) = engine.background(current, black) {
+                note = e;
+            }
             let wants = |prefix: &str| {
                 engine
                     .theme
@@ -353,6 +430,19 @@ fn worker(
             if detail {
                 metrics::attach(&mut latest, &slots)
             }
+            if mode == Mode::Live && video.mode != OutputMode::Still {
+                source = Arc::new(
+                    serde_json::to_vec(&(
+                        current,
+                        engine.theme.landscape(),
+                        flip,
+                        interval,
+                        &latest,
+                        black,
+                    ))
+                    .unwrap(),
+                );
+            }
             sample += 1;
             sample_us = at.elapsed().as_micros();
             let start = Instant::now();
@@ -362,7 +452,7 @@ fn worker(
                     Ok(frame) => {
                         shared.lock().unwrap().frame = Arc::new(frame);
                         sequence += 1;
-                        if mode == Mode::Live || opening {
+                        if (mode == Mode::Live && status.fps == 0) || opening {
                             pending_frame = true;
                         }
                     }
@@ -381,7 +471,18 @@ fn worker(
             next = (at + Duration::from_millis(interval))
                 .max(Instant::now() + Duration::from_millis(5));
         }
+        if mode == Mode::Live && !busy && status.fps > 0 && Instant::now() >= beat {
+            pending_frame = true;
+            let period = Duration::from_secs_f64(1. / status.fps as f64);
+            beat += period;
+            if beat <= Instant::now() {
+                beat = Instant::now() + period;
+            }
+        }
         if mode == Mode::Idle {
+            if quitting {
+                break;
+            }
             pending_frame = false;
             tune = false;
             opening = false;
@@ -393,7 +494,14 @@ fn worker(
                 once: mode == Mode::Once,
                 close: mode == Mode::Stopping,
                 brightness: tune.then_some(brightness),
-                frame: pending_frame.then(|| shared.lock().unwrap().frame.clone()),
+                video: if mode == Mode::Live && (status.fps > 0 || status.fallback.is_empty()) {
+                    video
+                } else {
+                    Options::default()
+                },
+                sample: source.clone(),
+                frame: (pending_frame || mode == Mode::Stopping)
+                    .then(|| shared.lock().unwrap().frame.clone()),
             };
             if output.send(job).is_err() {
                 break;
@@ -403,15 +511,15 @@ fn worker(
             opening = false;
             tune = false;
         }
-        if !visible {
+        if !visible || quiet || quitting {
             continue;
         }
         let size = shared.lock().unwrap().frame.len();
-        let state = json!({"name":engine.theme.name,"w":engine.theme.width,"h":engine.theme.height,
+        let state = json!({"black":black,"video":video,"stream":status,"actual":rate,"name":engine.theme.name,"w":engine.theme.width,"h":engine.theme.height,
             "seq":sequence,"scene":current,"ms":interval,"brightness":brightness,"flip":flip,
             "count":count,"vendor":vendor,"live":matches!(mode,Mode::Live|Mode::Waiting),"waiting":mode==Mode::Waiting || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
             "pending":mode==Mode::Once||mode==Mode::Stopping,"busy":busy,"sample":sample,"sampleUs":sample_us,
-            "slots":slots,"bytes":size,"format":if prefer_jpeg{"JPEG"}else{"PNG"},"us":encode_us,
+            "slots":slots,"bytes":if status.fps>0{status.bytes}else{size},"format":if status.fps>0{"H.264"}else if prefer_jpeg{"JPEG"}else{"PNG"},"us":encode_us,
             "transfer":transfer_ms,"data":latest});
         let bytes = serde_json::to_vec(&state).unwrap();
         shared.lock().unwrap().state = bytes;
@@ -502,7 +610,12 @@ pub fn run() {
     let visible = !hidden || !tray;
     let mut browser = visible.then(|| make(&window));
     let feedback = tx.clone();
-    std::thread::spawn(move || worker(rx, proxy, state, feedback, visible));
+    let done = proxy.clone();
+    std::thread::spawn(move || {
+        worker(rx, proxy, state, feedback, visible);
+        let _ = done.send_event(Notify::Done);
+    });
+    let mut closing = false;
     events.run(move |e, _, flow| {
         *flow = ControlFlow::Wait;
         match e {
@@ -510,10 +623,20 @@ pub fn run() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if !closing {
+                    closing = true;
+                    window.set_visible(false);
+                    browser.take();
+                    let handle = tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = handle.send(Cmd::Quit);
+                    });
+                }
+            }
+            Event::UserEvent(Notify::Done) => {
                 if tray {
                     shell::detach(window.hwnd() as _)
                 }
-                let _ = tx.try_send(Cmd::Quit);
                 *flow = ControlFlow::Exit;
             }
             Event::UserEvent(Notify::Minimize) => window.set_minimized(true),

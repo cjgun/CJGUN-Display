@@ -133,11 +133,12 @@ unsafe fn enumerate(hw: bool, luid: Option<&[u8]>) -> Result<Vec<IMFActivate>> {
     }
     Ok(found)
 }
-unsafe fn format(output: bool) -> Result<IMFMediaType> {
+unsafe fn format(output: bool, fps: u32) -> Result<IMFMediaType> {
     let media = MFCreateMediaType()?;
+    media.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255.0 as _)?;
     media.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
     media.SetUINT64(&MF_MT_FRAME_SIZE, ((WIDTH as u64) << 32) | HEIGHT as u64)?;
-    media.SetUINT64(&MF_MT_FRAME_RATE, (30 << 32) | 1)?;
+    media.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1)?;
     media.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
     media.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as _)?;
     if output {
@@ -158,6 +159,14 @@ unsafe fn input(frame: usize, engine: &mut Engine, alignment: u32) -> Result<IMF
     data["day"] = serde_json::json!("ПОНЕДЕЛЬНИК");
     engine.update(&data);
     engine.prepare(false);
+    make_sample(frame, engine, alignment, 30)
+}
+unsafe fn make_sample(
+    frame: usize,
+    engine: &Engine,
+    alignment: u32,
+    fps: u32,
+) -> Result<IMFSample> {
     let sample = MFCreateSample()?;
     let buf = MFCreateAlignedMemoryBuffer(BYTES as u32, alignment)?;
     let mut p = ptr::null_mut();
@@ -171,7 +180,7 @@ unsafe fn input(frame: usize, engine: &mut Engine, alignment: u32) -> Result<IMF
     buf.Unlock()?;
     buf.SetCurrentLength(BYTES as u32)?;
     sample.AddBuffer(&buf)?;
-    let time = |f: usize| f as i64 * 10_000_000 / 30;
+    let time = |f: usize| f as i64 * 10_000_000 / fps as i64;
     sample.SetSampleTime(time(frame))?;
     sample.SetSampleDuration(time(frame + 1) - time(frame))?;
     Ok(sample)
@@ -219,34 +228,7 @@ unsafe fn output(mft: &IMFTransform, id: u32, bytes: &mut Vec<u8>) -> Result<boo
     Ok(true)
 }
 unsafe fn bench(mft: IMFTransform, hardware: bool, name: String) -> Result<(Trial, Vec<u8>)> {
-    let events = if hardware {
-        mft.GetAttributes()?
-            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
-        Some(mft.cast::<IMFMediaEventGenerator>()?)
-    } else {
-        None
-    };
-    if let Ok(attr) = mft.GetAttributes() {
-        let _ = attr.SetUINT32(&MF_LOW_LATENCY, 1);
-    }
-    if let Ok(api) = mft.cast::<ICodecAPI>() {
-        let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
-        let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32));
-    }
-    let mut ins = [0];
-    let mut outs = [0];
-    if let Err(e) = mft.GetStreamIDs(&mut ins, &mut outs) {
-        if e.code() != windows::Win32::Foundation::E_NOTIMPL {
-            return Err(e.into());
-        }
-    }
-    let (i, o) = (ins[0], outs[0]);
-    mft.SetOutputType(o, &format(true)?, 0)
-        .map_err(|e| format!("output format {e}"))?;
-    mft.SetInputType(i, &format(false)?, 0)
-        .map_err(|e| format!("input format {e}"))?;
-    let mut info = MFT_INPUT_STREAM_INFO::default();
-    mft.GetInputStreamInfo(i, &mut info)?;
+    let (events, i, o, info) = configure(&mft, hardware, 30)?;
     let mut engine = Engine::new(SCENES[3])?;
     let mut bytes = Vec::with_capacity(2_000_000);
     let mut started = Vec::with_capacity(FRAMES);
@@ -379,6 +361,17 @@ fn isolated(kind: &str, index: usize, out: Option<&std::ffi::OsStr>) -> Result<T
 }
 unsafe fn probe(args: &[std::ffi::OsString]) -> Result<()> {
     let mode = args.get(1).and_then(|v| v.to_str()).unwrap_or("auto");
+    if mode == "--stream" && args.len() == 4 {
+        let side = args[2].to_str().ok_or("missing codec")?;
+        if !matches!(side, "gpu" | "cpu") {
+            return Err("unknown encoder".into());
+        }
+        let rate: u32 = args[3].to_str().ok_or("missing rate")?.parse()?;
+        if !matches!(rate, 15 | 30) {
+            return Err("invalid rate".into());
+        }
+        return live(side, rate);
+    }
     if mode == "--trial" && matches!(args.len(), 4 | 5) {
         let kind = args[2].to_str().ok_or("kind")?;
         if !matches!(kind, "gpu" | "cpu") {
@@ -441,4 +434,163 @@ pub fn run() -> Result<()> {
         CoUninitialize();
         result
     }
+}
+
+unsafe fn configure(
+    mft: &IMFTransform,
+    hardware: bool,
+    fps: u32,
+) -> Result<(
+    Option<IMFMediaEventGenerator>,
+    u32,
+    u32,
+    MFT_INPUT_STREAM_INFO,
+)> {
+    let events = if hardware {
+        mft.GetAttributes()?
+            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
+        Some(mft.cast::<IMFMediaEventGenerator>()?)
+    } else {
+        None
+    };
+    if let Ok(attr) = mft.GetAttributes() {
+        let _ = attr.SetUINT32(&MF_LOW_LATENCY, 1);
+    }
+    if let Ok(api) = mft.cast::<ICodecAPI>() {
+        let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+        let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32));
+    }
+    let mut ins = [0];
+    let mut outs = [0];
+    if let Err(e) = mft.GetStreamIDs(&mut ins, &mut outs) {
+        if e.code() != windows::Win32::Foundation::E_NOTIMPL {
+            return Err(e.into());
+        }
+    }
+    let (i, o) = (ins[0], outs[0]);
+    mft.SetOutputType(o, &format(true, fps)?, 0)
+        .map_err(|e| format!("output format {e}"))?;
+    mft.SetInputType(i, &format(false, fps)?, 0)
+        .map_err(|e| format!("input format {e}"))?;
+    let mut info = MFT_INPUT_STREAM_INFO::default();
+    mft.GetInputStreamInfo(i, &mut info)?;
+    Ok((events, i, o, info))
+}
+
+// The parent owns USB and timing. There is only one outstanding frame request.
+unsafe fn live(kind: &str, wanted: u32) -> Result<()> {
+    let hw = kind == "gpu";
+    let list = encoders(hw)?;
+    let mut trials = vec![];
+    let mut indices = vec![];
+    for index in 0..list.len() {
+        if let Ok(t) = isolated(kind, index, None) {
+            trials.push(t);
+            indices.push(index);
+        }
+    }
+    let (best, rate) = video::choose(&trials).ok_or("no healthy encoder")?;
+    let selected = indices[trials.iter().position(|v| std::ptr::eq(v, best)).unwrap()];
+    let (_, act) = &list[selected];
+    let fps = wanted.min(rate);
+    let mft = act.ActivateObject::<IMFTransform>()?;
+    let result = encode_live(
+        mft,
+        hw,
+        crate::stream::Ready {
+            name: best.name.clone(),
+            fps,
+        },
+    );
+    let _ = act.ShutdownObject();
+    result
+}
+
+unsafe fn encode_live(mft: IMFTransform, hw: bool, ready: crate::stream::Ready) -> Result<()> {
+    use crate::stream::{read_message, write_message, Snapshot};
+    let mut rx = std::io::stdin().lock();
+    let mut tx = std::io::stdout().lock();
+    let (events, i, o, info) = configure(&mft, hw, ready.fps)?;
+    mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+    mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+    write_message(&mut tx, &serde_json::to_vec(&ready)?)?;
+    let mut engine = None;
+    let mut last = None;
+    let mut sample = None;
+    let mut since = Instant::now();
+    let mut credits = 0usize;
+    let mut frame = 0usize;
+    let mut bytes = Vec::with_capacity(crate::stream::BLOCK);
+    loop {
+        let msg = match read_message(&mut rx) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e.into()),
+        };
+        let fresh = !msg.is_empty();
+        if fresh {
+            sample = Some(serde_json::from_slice::<Snapshot>(&msg)?);
+            since = Instant::now();
+        }
+        let (scene, wide, flip, ms, data, black) = sample.as_ref().ok_or("no initial sample")?;
+        if last != Some((*scene, *wide)) {
+            let next = if *scene == SCENES.len() {
+                Engine::new(&crate::settings::imported().ok_or("theme missing")?)?
+            } else {
+                Engine::new(crate::builtin(*scene, *wide).ok_or("unknown scene")?)?
+            };
+            engine = Some(next);
+            last = Some((*scene, *wide));
+        }
+        let e = engine.as_mut().unwrap();
+        e.background(*scene, *black)?;
+        let phase = (since.elapsed().as_secs_f32() * 1000. / (*ms).clamp(100, 500) as f32).min(1.);
+        if e.paint_sample(data, fresh, phase) || fresh {
+            e.prepare(*flip);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut submitted = false;
+        bytes.clear();
+        loop {
+            if Instant::now() >= deadline {
+                return Err("encoder stalled".into());
+            }
+            if let Some(source) = &events {
+                if credits == 0 || submitted {
+                    let event = match source.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                        Ok(event) => event,
+                        Err(err) if err.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                            std::thread::sleep(Duration::from_millis(1));
+                            continue;
+                        }
+                        Err(err) => return Err(err.into()),
+                    };
+                    event.GetStatus()?.ok()?;
+                    let what = MF_EVENT_TYPE(event.GetType()? as i32);
+                    if what == METransformNeedInput {
+                        credits += 1;
+                    } else if what == METransformHaveOutput && output(&mft, o, &mut bytes)? {
+                        break;
+                    }
+                    continue;
+                }
+                credits -= 1;
+            } else if submitted {
+                if output(&mft, o, &mut bytes)? {
+                    break;
+                }
+                return Err("software encoder requires lookahead".into());
+            }
+            let image = make_sample(frame, e, info.cbAlignment.saturating_sub(1), ready.fps)?;
+            mft.ProcessInput(i, &image, 0)?;
+            submitted = true;
+        }
+        if !crate::stream::valid_frame(&bytes, frame == 0) {
+            return Err("invalid Annex B packet".into());
+        }
+        write_message(&mut tx, &bytes)?;
+        frame += 1;
+    }
+    mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)?;
+    Ok(())
 }

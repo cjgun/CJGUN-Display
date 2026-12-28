@@ -5,7 +5,7 @@ pub const HEIGHT: usize = 1920;
 pub const BYTES: usize = WIDTH * HEIGHT * 3 / 2;
 pub const FRAMES: usize = 60;
 
-// BT.601 limited range. Average chroma over each 2x2 cell before rounding.
+// BT.601 full range for the panel decoder. Average chroma over each 2x2 cell before rounding.
 // Write into the encoder's existing buffer to avoid allocating a second frame.
 pub fn nv12(src: &[u8], dst: &mut [u8], width: usize) {
     assert!(
@@ -30,14 +30,16 @@ pub fn nv12(src: &[u8], dst: &mut [u8], width: usize) {
                 for x in [2 * col, 2 * col + 1] {
                     let p = &row[4 * x..][..3];
                     let (red, green, blue) = (p[0] as i32, p[1] as i32, p[2] as i32);
-                    line[x] = (((66 * red + 129 * green + 25 * blue + 128) >> 8) + 16) as u8;
+                    line[x] = ((77 * red + 150 * green + 29 * blue + 128) >> 8) as u8;
                     r += red;
                     g += green;
                     b += blue;
                 }
             }
-            chroma[2 * col] = (128 + ((-38 * r - 74 * g + 112 * b + 512) >> 10)) as u8;
-            chroma[2 * col + 1] = (128 + ((112 * r - 94 * g - 18 * b + 512) >> 10)) as u8;
+            chroma[2 * col] =
+                (128 + ((-43 * r - 85 * g + 128 * b + 512) >> 10)).clamp(0, 255) as u8;
+            chroma[2 * col + 1] =
+                (128 + ((128 * r - 107 * g - 21 * b + 512) >> 10)).clamp(0, 255) as u8;
         }
     }
 }
@@ -83,9 +85,10 @@ pub fn choose(trials: &[Trial]) -> Option<(&Trial, u32)> {
 fn nv12_levels_and_subsampling() {
     let mut out = [0; 6];
     for (rgba, expected) in [
-        ([0, 0, 0, 255], [16, 16, 16, 16, 128, 128]),
-        ([255, 255, 255, 255], [235, 235, 235, 235, 128, 128]),
-        ([255, 0, 0, 255], [82, 82, 82, 82, 90, 240]),
+        ([0, 0, 0, 255], [0, 0, 0, 0, 128, 128]),
+        ([255, 255, 255, 255], [255, 255, 255, 255, 128, 128]),
+        ([255, 0, 0, 255], [77, 77, 77, 77, 85, 255]),
+        ([0, 0, 255, 255], [29, 29, 29, 29, 255, 107]),
     ] {
         nv12(&rgba.repeat(4), &mut out, 2);
         assert_eq!(out, expected);
@@ -97,7 +100,7 @@ fn nv12_levels_and_subsampling() {
         &mut out,
         2,
     );
-    assert_eq!(out, [82, 41, 41, 82, 165, 175]);
+    assert_eq!(out, [77, 29, 29, 77, 170, 181]);
 }
 #[test]
 fn fallback_by_actual_cost() {
@@ -134,6 +137,6 @@ fn full_native_frame() {
     let src = [0, 0, 0, 255].repeat(WIDTH * HEIGHT);
     let mut dst = vec![0; BYTES];
     nv12(&src, &mut dst, WIDTH);
-    assert!(dst[..WIDTH * HEIGHT].iter().all(|&y| y == 16));
+    assert!(dst[..WIDTH * HEIGHT].iter().all(|&y| y == 0));
     assert!(dst[WIDTH * HEIGHT..].iter().all(|&c| c == 128));
 }

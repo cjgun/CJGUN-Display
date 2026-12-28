@@ -13,6 +13,7 @@ struct Glyph {
 pub struct Engine {
     pub theme: Theme,
     bg: Pixmap,
+    black: bool,
     buf: Pixmap,
     portrait: Vec<u8>,
     rotated: bool,
@@ -20,6 +21,7 @@ pub struct Engine {
     cache: HashMap<(u16, char), Glyph>,
     history: HashMap<String, VecDeque<u16>>,
     last: Vec<String>,
+    levels: HashMap<String, (f32, f32)>,
 }
 fn paint(c: Rgb) -> Paint<'static> {
     let mut p = Paint::default();
@@ -66,6 +68,7 @@ impl Engine {
             theme,
             buf: bg.clone(),
             bg,
+            black: false,
             portrait: Vec::new(),
             rotated: false,
             font: Font::from_bytes(
@@ -76,18 +79,57 @@ impl Engine {
             history: HashMap::new(),
             cache: HashMap::new(),
             last: vec![],
+            levels: HashMap::new(),
         })
     }
+    // Change only the base layer of our built-in designs, once per switch.
+    // Keep history, sensor readings, text and accent colours intact.
+    pub fn background(&mut self, scene: usize, black: bool) -> Result<()> {
+        if self.black == black {
+            return Ok(());
+        }
+        let Some(bytes) = crate::builtin(scene, self.theme.landscape()) else {
+            return Ok(());
+        };
+        if black {
+            let base: [u8; 3] = if scene == 3 {
+                [5, 12, 23]
+            } else {
+                [11, 15, 22]
+            };
+            for pixel in self.bg.data_mut().chunks_exact_mut(4) {
+                let distance = (0..3).map(|i| pixel[i].abs_diff(base[i])).max().unwrap();
+                // Fade the correction at antialiased edges.
+                let weight = distance.saturating_sub(2).min(16) as u16;
+                if weight < 16 {
+                    for channel in &mut pixel[..3] {
+                        *channel = ((*channel as u16 * weight + 8) / 16) as u8;
+                    }
+                }
+            }
+        } else {
+            self.bg = crate::theme::load(bytes)?.1;
+        }
+        self.black = black;
+        self.last.clear();
+        Ok(())
+    }
     pub fn update(&mut self, d: &Value) -> bool {
+        self.paint_sample(d, true, 1.)
+    }
+    // Text is always the measured value. Only the gauges and graph position move.
+    pub fn paint_sample(&mut self, d: &Value, fresh: bool, progress: f32) -> bool {
+        let progress = progress.clamp(0., 1.);
         let mut sig = vec![];
         let mut seen = std::collections::HashSet::new();
+        let mut gauges = std::collections::HashSet::new();
         for w in &self.theme.widgets {
             let value = data::value(d, &w.sensor);
             let item = match w.kind {
                 Kind::Text { unit, .. } => data::label(d, &w.sensor, unit),
                 Kind::Chart { .. } => {
                     let h = self.history.entry(w.sensor.clone()).or_default();
-                    if seen.insert(&w.sensor) {
+                    if fresh && seen.insert(&w.sensor) {
                         if let Some(v) = value {
                             if h.len() >= 60 {
                                 h.pop_front();
@@ -97,9 +139,17 @@ impl Engine {
                             h.clear()
                         }
                     }
-                    format!("{h:?}")
+                    format!("{h:?}/{}", if h.len() > 1 { progress } else { 1. })
                 }
-                _ => value.map(|v| format!("{v:.0}")).unwrap_or_default(),
+                _ => {
+                    let v = value.unwrap_or(0.).clamp(0., 100.) as f32;
+                    let level = self.levels.entry(w.sensor.clone()).or_insert((v, v));
+                    if fresh && gauges.insert(&w.sensor) {
+                        *level = (level.1, v);
+                    }
+                    let draw = level.0 + (level.1 - level.0) * progress;
+                    format!("{draw:.0}")
+                }
             };
             sig.push(item);
         }
@@ -116,8 +166,9 @@ impl Engine {
         self.buf.data_mut().copy_from_slice(self.bg.data());
         for (i, w) in self.theme.widgets.iter().enumerate() {
             let (x, y, c) = (w.x as f32, w.y as f32, w.color);
-            let ratio =
-                (data::value(d, &w.sensor).unwrap_or(0.).round() as f32 / 100.).clamp(0., 1.);
+            let ratio = self.levels.get(&w.sensor).map_or(0., |(from, to)| {
+                (from + (to - from) * progress).round() / 100.
+            });
             match w.kind {
                 Kind::Text {
                     size,
@@ -234,8 +285,21 @@ impl Engine {
                     let max = (*h.iter().max().unwrap_or(&0)).max(100) as f32;
                     let mut b = PathBuilder::new();
                     for (n, v) in h.iter().enumerate() {
-                        let xx = x + width as f32 * n as f32 / 59.;
-                        let yy = y + height as f32 * (1. - *v as f32 / max);
+                        let mut pos = n as f32;
+                        let mut reading = *v as f32;
+                        if h.len() > 1 {
+                            let t = 1. - progress;
+                            if n + 1 == h.len() {
+                                reading += (h[n - 1] as f32 - reading) * t;
+                                if h.len() < 60 {
+                                    pos -= t;
+                                }
+                            } else if h.len() == 60 {
+                                pos += t;
+                            }
+                        }
+                        let xx = x + width as f32 * pos / 59.;
+                        let yy = y + height as f32 * (1. - reading / max);
                         if n == 0 {
                             b.move_to(xx, yy)
                         } else {
@@ -491,4 +555,52 @@ fn borrow_upright_pixels_and_reuse_rotation_buffer() {
     assert_eq!(original, e.packet_png());
     e.prepare(true);
     assert_eq!(allocation, e.screen_rgba().as_ptr());
+}
+
+#[test]
+fn animation_does_not_invent_sensor_samples() {
+    let mut scene = Engine::new(crate::SCENES[3]).unwrap();
+    let first = crate::data::sample(1);
+    let next = crate::data::sample(18);
+    scene.paint_sample(&first, true, 1.);
+    scene.paint_sample(&next, true, 0.);
+    for i in 1..=15 {
+        scene.paint_sample(&next, false, i as f32 / 15.);
+    }
+    assert_eq!(scene.history["SLOT_0"].len(), 2);
+    let mut normal = Engine::new(crate::SCENES[3]).unwrap();
+    normal.update(&first);
+    normal.update(&next);
+    assert_eq!(scene.buf.data(), normal.buf.data());
+}
+
+#[test]
+fn black_background_is_reversible_and_builtin_only() {
+    for scene in 0..crate::SCENES.len() {
+        for wide in [false, true] {
+            let mut e = Engine::new(crate::builtin(scene, wide).unwrap()).unwrap();
+            let original = e.bg.clone();
+            e.background(crate::SCENES.len(), true).unwrap();
+            assert_eq!(e.bg.data(), original.data());
+            e.background(scene, true).unwrap();
+            assert!(
+                e.bg.data()
+                    .chunks_exact(4)
+                    .filter(|p| p[..] == [0, 0, 0, 255])
+                    .count()
+                    > 700_000
+            );
+            for (p, q) in original
+                .data()
+                .chunks_exact(4)
+                .zip(e.bg.data().chunks_exact(4))
+            {
+                if p[..3].iter().any(|&v| v > 48) {
+                    assert_eq!(p, q);
+                }
+            }
+            e.background(scene, false).unwrap();
+            assert_eq!(e.bg.data(), original.data());
+        }
+    }
 }

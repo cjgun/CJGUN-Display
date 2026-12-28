@@ -1,0 +1,156 @@
+// Keep drivers outside the process that owns the USB handle.
+use crate::stream::{read_message, valid_frame, write_message, Ready};
+use std::{
+    os::windows::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::mpsc::{sync_channel, Receiver, SyncSender},
+    time::Duration,
+};
+
+pub struct Encoder {
+    child: Child,
+    tx: SyncSender<Vec<u8>>,
+    rx: Receiver<Vec<u8>>,
+    pub ready: Ready,
+    pub hw: bool,
+    first: bool,
+}
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Encoder {
+    pub fn start(hw: bool, fps: u32) -> Result<Self, String> {
+        let path = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name("CJGUN-Video.exe");
+        let mut child = Command::new(path)
+            .args(["--stream", if hw { "gpu" } else { "cpu" }, &fps.to_string()])
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Не запустился CJGUN-Video.exe")?;
+        let mut sender = child.stdin.take().unwrap();
+        let mut reader = child.stdout.take().unwrap();
+        let (tx, requests) = sync_channel::<Vec<u8>>(1);
+        let (answers, rx) = sync_channel(1);
+        let mut session = Self {
+            child,
+            tx,
+            rx,
+            ready: Ready {
+                name: String::new(),
+                fps,
+            },
+            hw,
+            first: true,
+        };
+        std::thread::spawn(move || {
+            while let Ok(msg) = read_message(&mut reader) {
+                if answers.send(msg).is_err() {
+                    break;
+                }
+                let Ok(frame) = requests.recv() else { break };
+                if write_message(&mut sender, &frame).is_err() {
+                    break;
+                }
+            }
+        });
+        let info = session
+            .rx
+            .recv_timeout(Duration::from_secs(6))
+            .map_err(|_| "Кодировщик недоступен")?;
+        session.ready =
+            serde_json::from_slice(&info).map_err(|_| "Версия CJGUN-Video не подходит")?;
+        if !matches!(session.ready.fps, 10 | 15 | 20 | 30) || session.ready.fps > fps {
+            return Err("Неожиданная частота видео".into());
+        }
+        Ok(session)
+    }
+    pub fn frame(&mut self, data: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.tx
+            .try_send(data)
+            .map_err(|_| "Ошибка передачи данных кодировщику")?;
+        let result = self
+            .rx
+            .recv_timeout(Duration::from_millis(1800))
+            .map_err(|_| "Нет ответа от кодировщика")?;
+        if !valid_frame(&result, self.first) {
+            return Err("Ошибочный пакет H.264".into());
+        }
+        self.first = false;
+        Ok(result)
+    }
+}
+
+#[test]
+#[ignore = "explicit hardware test with a connected panel"]
+fn panel_test() {
+    use crate::{data, panel, settings, Engine};
+    use std::time::{Duration, Instant};
+    assert_eq!(std::env::var("DISPLAY_PANEL_TEST").as_deref(), Ok("8.8"));
+    let cfg = settings::Settings::load(&settings::directory().unwrap());
+    assert_eq!(cfg.scene, 1);
+    let mut enc = Encoder::start(false, 15).unwrap();
+    let mut readings = data::System::default();
+
+    let mut current = readings.capture(true, true, true, false, false, false);
+    data::clock(&mut current, true);
+    let message = |d: &serde_json::Value| {
+        serde_json::to_vec(&(
+            cfg.scene,
+            cfg.landscape,
+            cfg.flip,
+            cfg.interval,
+            d,
+            cfg.black,
+        ))
+        .unwrap()
+    };
+    let mut frame = enc.frame(message(&current)).unwrap();
+    println!("video ready {} bytes", frame.len());
+    assert!(!panel::vendor_running());
+    let mut dev = panel::Panel::open(&mut None).unwrap();
+    dev.brightness(cfg.brightness).unwrap();
+    let test = (|| -> Result<(), String> {
+        dev.begin_stream(enc.ready.fps)?;
+        let start = Instant::now();
+        for n in 0..75 {
+            let at = Instant::now();
+            let depth = dev.send_video(&frame)?;
+            if n % 15 == 0 {
+                println!(
+                    "n {n}, queue {depth}, USB {}ms, {} bytes",
+                    at.elapsed().as_millis(),
+                    frame.len()
+                );
+            }
+            let next = start + Duration::from_secs_f64((n + 1) as f64 / 15.);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            frame = if n % 4 == 3 {
+                current = readings.capture(true, true, true, false, false, false);
+                data::clock(&mut current, true);
+                enc.frame(message(&current))?
+            } else {
+                enc.frame(Vec::new())?
+            };
+        }
+        println!("75 frames acknowledged in {:?}", start.elapsed());
+        Ok(())
+    })();
+    let stop = dev.end_stream();
+    let mut preview = Engine::new(crate::builtin(cfg.scene, cfg.landscape).unwrap()).unwrap();
+    preview.background(cfg.scene, cfg.black).unwrap();
+    preview.update(&current);
+    preview.prepare(cfg.flip);
+    let png = preview.packet(&mut false).unwrap();
+    let restored = dev.image(&png);
+    println!("video {test:?}, stop {stop:?}, restored {restored:?}");
+    restored.unwrap();
+    test.unwrap();
+    stop.unwrap();
+}

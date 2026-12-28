@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 #![cfg_attr(any(not(windows), feature = "video-probe"), allow(dead_code))]
+#[cfg(windows)]
+mod codec;
 mod data;
 #[cfg(windows)]
 mod desktop;
@@ -21,6 +23,7 @@ mod render;
 mod settings;
 #[cfg(windows)]
 mod shell;
+mod stream;
 mod theme;
 #[cfg(any(feature = "video-probe", test))]
 mod video;
