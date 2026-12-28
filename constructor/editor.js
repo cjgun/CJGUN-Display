@@ -1,5 +1,6 @@
 'use strict';
 const icons={
+ spark:'M10 3L12.5 9.5L19 12L12.5 14.5L10 21L7.5 14.5L1 12L7.5 9.5ZM19 2V8M16 5H22',shuffle:'M3 6H5C11 6 13 18 18 18H21M17 14L21 18L17 22M3 18H5C11 18 13 6 18 6H21M17 2L21 6L17 10',
  box:'M3 5H21V19H3ZM4 7L6 5M3 13L11 5M3 19L17 5M9 19L21 7M15 19L21 13',frame:'M3 5H21V19H3Z',ellipse:'M2 12A10 7 0 1 0 22 12A10 7 0 1 0 2 12',line:'M4 20L20 4',
  plus:'M12 5V19M5 12H19',minus:'M5 12H19',folder:'M2 19V5H9L12 8H22V19Z M3 11H22',undo:'M8 5L3 10L8 15M4 10H15A6 6 0 0 1 15 22',redo:'M16 5L21 10L16 15M20 10H9A6 6 0 0 0 9 22',download:'M12 3V15M7 10L12 15L17 10M4 15V20H20V15',
  text:'M4 7V4H20V7M12 4V20M8 20H16',sensor:'M2 12H7L10 3L14 21L17 12H22',ring:'M12 3A9 9 0 1 0 21 12M12 7A5 5 0 1 0 17 12M15 5L18 2M19 9L22 7',bar:'M3 8H21V16H3ZM7 8V16M11 8V16M15 8V16',chart:'M3 4V20H21M6 15L10 10L14 13L21 5',image:'M3 4H21V20H3ZM3 17L9 11L13 15L16 12L21 17M15 8h1',
@@ -478,7 +479,7 @@ $('save').onclick=()=>run(async()=>{
  message('Готово · '+(blob.size/units).toFixed(2)+' МиБ · открывается в Display Alpha.12')
 });
 document.addEventListener('keydown',e=>{
- if(!project||busy||$('guide').open||$('catalog').open)return;
+ if(!project||busy||$('guide').open||$('catalog').open||$('generator').open)return;
  const mod=e.ctrlKey||e.metaKey;
  if(drag){if(e.key==='Escape')finishDrag(true);return}
  if(mod&&e.code==='KeyS'){e.preventDefault();e.target.blur();$('save').click();return}

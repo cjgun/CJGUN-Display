@@ -95,11 +95,11 @@ function drawGraphic(l,k,x,y,col){
   default:ctx.fillRect(x,y,w,h)
  }
 }
-function paint(){
+function paint(skip=null){
  sample=readings(at);
  ctx.clearRect(0,0,canvas.width,canvas.height);
  for(const l of layers()){
-  if(!l.opacity)continue;
+  if(!l.opacity||skip?.includes(l))continue;
   const w=l.widget,k=props(l),{x,y}=w,col=hex(w.color),v=+value(w.sensor)||0,ratio=clamp(v/100,0,1);
   ctx.globalAlpha=l.opacity/100*alphaAt(l,at);ctx.fillStyle=ctx.strokeStyle=col;
   if(k.shape)drawGraphic(l,k,x,y,col);
@@ -126,7 +126,7 @@ function paint(){
  ctx.globalAlpha=1
 }
 function paintLoop(now){
- if(playing&&!document.hidden&&now-last>=80&&project&&!drag){
+ if(playing&&!document.hidden&&!$('generator').open&&now-last>=80&&project&&!drag){
   at+=Math.min(.2,(now-last)/1000);last=now;paint();drawOutline()
  }
 }

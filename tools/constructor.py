@@ -6,7 +6,7 @@ src=root/'constructor'
 page=(src/'index.html').read_text(encoding='utf-8')
 css=(src/'editor.css').read_text(encoding='utf-8').replace('../ui/RussoOne.ttf','data:font/ttf;base64,'+base64.b64encode((root/'ui/RussoOne.ttf').read_bytes()).decode())
 page=page.replace('<link rel="stylesheet" href="editor.css">','<style>'+css+'</style>')
-for name in ['format','canvas','library','editor']:
+for name in ['format','canvas','library','field','generator','editor']:
     js=(src/(name+'.js')).read_text(encoding='utf-8')
     assert '</script' not in js.lower()
     page=page.replace(f'<script src="{name}.js"></script>','<script>'+js+'</script>')

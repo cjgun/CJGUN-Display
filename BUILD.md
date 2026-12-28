@@ -111,3 +111,19 @@ target/release/cjgun-display --render checks/package/North-Flow.cjtheme checks/p
 Для отдельного тестового сайта достаточно собранного editor.html под именем index.html в отдельном каталоге. Встроены стили, шрифт, лицензия и скрипты. При раздаче нужен Content-Type text/html с UTF-8. Если сервер задаёт дополнительный CSP, проверьте совместимость со встроенными стилями и скриптами, загрузкой локальных Blob и шрифта. tests/site.py проверяет HTTP на временном порту loopback без публикации.
 
 Для отдельного теста Windows используйте пустой временный профиль LOCALAPPDATA, содержащий CJGUN/Display/test-only и файл checks/package/Sample.cjtheme из предыдущего шага под именем CJGUN/Display/sample.cjtheme. Скопируйте tests.exe, CJGUN-Video.exe и WebView2Loader.dll рядом друг с другом. Запустите tests.exe --ignored package::tests::windows_bundle_preview --test-threads=1. Тест пишет только в изолированный профиль, вывод на USB не запускается. Не запускайте все игнорируемые тесты вместе, среди них есть проверка железа.
+
+## Constructor Alpha.13
+
+Новый конструктор выпускается отдельно. Windows-версия Display остаётся Alpha.12. Автономный HTML и страница для сайта идентичны. Нужна поддержка worker-src blob: в политике безопасности сайта. Скрипт tools/constructor.py включает field.js с обученными весами. Для обычной сборки HTML нужны только Python 3 и исходники, обучение не запускается.
+
+```sh
+python3 tools/constructor.py editor.html
+EDITOR=editor.html node tests/package.cjs checks/package
+EDITOR=editor.html node tests/generator.cjs checks/package
+REUSE_MP4=1 python3 tests/site.py editor.html checks/package
+node tests/benchmark-background.cjs
+```
+
+Эталонные веса можно заново получить командой OPENBLAS_NUM_THREADS=1 python3 tools/train_background.py с NumPy 2.2.6. Это перезапишет constructor/field.js. Фиксированный seed 413. Архитектура 3-24-24-2, 746 параметров. Два скрытых слоя с синусом. В проверочном прогоне на отдельной выборке из 4096 точек среднеквадратическая ошибка с извлечением корня снизилась с 0,760 до 0,135. Эта метрика относится к численным полям, художественное качество она не измеряет.
+
+Тестовый архив содержит index.html, constructor/README.md в корне как README.md и две темы из проверок генератора. Для сайта достаточно index.html. Тест HTTP запускает обе серии проверок на loopback. Не загружайте на сайт файлы Sample.cjtheme из набора тестов.

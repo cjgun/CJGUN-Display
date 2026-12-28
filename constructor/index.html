@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src blob: data:; media-src blob:; base-uri 'none'; form-action 'none'">
-<title>CJGUN Constructor · Alpha.12</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src blob: data:; media-src blob:; worker-src blob:; base-uri 'none'; form-action 'none'">
+<title>CJGUN Constructor · Alpha.13</title>
 <link rel="stylesheet" href="editor.css">
 </head>
 <body>
@@ -22,6 +22,7 @@
    <button data-add="box" data-i="box">Фигура</button><button data-add="frame" data-i="frame">Рамка</button>
    <button data-add="ellipse" data-i="ellipse">Эллипс</button><button data-add="line" data-i="line">Линия</button>
    <button id="logo" data-i="image">Логотип</button><button id="library" data-i="grid">Виджеты</button>
+   <button id="generate" data-i="spark">Генератор фонов</button>
   </div></section>
   <div class="row stacktitle"><h2>Слои <small id="count"></small></h2><button id="group" data-i="group" title="Сгруппировать · Ctrl+G"></button><button id="split" data-i="split" title="Разгруппировать · Ctrl+Shift+G"></button></div>
   <div id="stack"></div>
@@ -57,6 +58,7 @@
    <label class="check"><input type="checkbox" id="seconds"> Часы с секундами</label>
    <div class="row"><button id="merge" data-i="folder">Добавить v1</button><button id="dropPage" data-i="trash" title="Удалить текущий макет"></button></div>
    <h2>Фон</h2>
+   <button id="makeBackground" data-i="spark">Генератор фонов</button>
    <label>Сплошной цвет<input type="color" id="solid" value="#08111f"></label>
    <button id="picture" data-i="image">Выбрать изображение</button>
    <label>Яркость фона, %<input type="range" min="0" max="100" id="brightness"></label>
@@ -71,10 +73,36 @@
   </section>
  </aside>
 </main>
-<footer><span id="status" role="status"></span><span id="draft"></span><b>α12</b></footer>
+<footer><span id="status" role="status"></span><span id="draft"></span><b>α13</b></footer>
 <input hidden id="file" type="file" accept=".cjtheme">
 <input hidden id="logoFile" type="file" accept="image/png,image/jpeg,image/webp">
 <input hidden id="typeFile" type="file" accept=".ttf,font/ttf">
+<dialog id="generator" aria-labelledby="generatorTitle">
+ <div class="row genhead"><h1 id="generatorTitle">Генератор фонов</h1><span>CPU · локально</span><button id="leaveGen" aria-label="Закрыть">×</button></div>
+ <div class="genbody">
+  <div class="genpreview">
+   <div class="genstage"><canvas id="wall"></canvas></div>
+   <div class="row"><label class="check"><input type="checkbox" id="withHUD">Слои темы</label><small id="wallSize"></small></div>
+  </div>
+  <div id="genOptions">
+   <h2>Стиль</h2>
+   <div id="genStyles"></div>
+   <div class="row variant"><label for="seed">Вариант</label><input id="seed" type="number" min="0" max="999999" value="413"><button data-i="shuffle" id="roll">Другой</button></div>
+   <h2>Палитра</h2>
+   <div class="row" id="palettes"></div>
+   <div class="row inks"><label>Основа<input id="baseInk" type="color"></label><label>Цвет 1<input id="inkA" type="color"></label><label>Цвет 2<input id="inkB" type="color"></label></div>
+   <div class="mixers">
+    <label>Масштаб<input id="fieldScale" type="range" min="50" max="115" value="92"><output></output></label>
+    <label>Свечение<input id="power" type="range" min="0" max="150" value="91"><output></output></label>
+    <label>Затемнить центр<input id="shade" type="range" min="0" max="100" value="56"><output></output></label>
+   </div>
+   <label class="check" id="hideBaseRow"><input type="checkbox" id="hideBase">Скрыть полноэкранный слой поверх фона</label>
+   <label class="check" id="staticRow"><input type="checkbox" id="staticMode">Перейти на PNG во всей теме и убрать видео или эффект</label>
+   <small id="genHint">Нейросеть строит узор на этом устройстве. В тему попадёт готовый PNG текущей ориентации.</small>
+  </div>
+ </div>
+ <div class="row genfoot"><small id="job" role="status"></small><button id="saveWall" data-i="download">PNG</button><button id="useWall" class="primary">Применить фон</button></div>
+</dialog>
 <dialog id="catalog">
  <div class="row"><h1>Готовые виджеты</h1><button id="closeCatalog" aria-label="Закрыть">×</button></div>
  <p>Выберите блок и переместите его на холсте. Для редактирования отдельных слоёв нажмите Ctrl+Shift+G.</p>
@@ -88,10 +116,11 @@
  <p>Ctrl или Shift + щелчок добавляет слой к выделению. Ctrl+G создаёт группу, Ctrl+Shift+G разбирает. Стрелки сдвигают на 1 px, с Shift на 10 px. Ctrl+D дублирует, Del удаляет. Ctrl+Z и Ctrl+Y отменяют и возвращают действия. Ctrl+S сохраняет .cjtheme.</p>
  <p>Масштаб меняется колесом с Ctrl. Чтобы панорамировать, удерживайте пробел и тяните холст. Вторая ориентация начинается с пустого макета. В разделе «Макет» можно добавить готовую тему v1, изображение или MP4.</p>
  <p>Предпросмотр использует демонстрационные данные. Показания и эффекты «Контур» и «Сияние» проверяйте в Display. Группы и блокировка действуют в конструкторе. Для графики, анимации и встроенного шрифта нужен Display Alpha.12.</p>
+ <p>Генератор фонов работает на CPU в отдельном потоке браузера. Выберите стиль, палитру и номер варианта. «PNG» сохраняет картинку без показателей. «Применить фон» меняет фон текущего макета. Ctrl+Z отменяет изменение. Если в теме есть видео, для перехода на статический фон нужно подтвердить его удаление из проекта.</p>
  <p>«Логотип» добавляет прозрачный слой. Для градиента выберите фигуру и включите второй цвет. Анимация работает в предпросмотре и видеопотоке. Для надписи или показателя можно вложить один TTF на всю тему. Используйте файлы, которые разрешено распространять.</p>
  <p>Черновик хранится локально в браузере, если доступно хранилище. Экспортируйте проект для переноса или резервной копии. Видеофайлы включаются целиком, в том числе исходная аудиодорожка при её наличии.</p>
  <details><summary>Russo One · SIL OFL</summary><pre id="license"></pre></details>
  <button class="primary">Понятно</button>
 </form></dialog>
-<script src="format.js"></script><script src="canvas.js"></script><script src="library.js"></script><script src="editor.js"></script>
+<script src="format.js"></script><script src="canvas.js"></script><script src="library.js"></script><script src="field.js"></script><script src="generator.js"></script><script src="editor.js"></script>
 </body></html>
