@@ -89,6 +89,38 @@ jobs:
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: ./tools/check-signing.ps1 -Folder unsigned -Version $env:VERSION -Mode Unsigned
+      - name: Assemble portable RC1 and render City on Windows
+        if: ${{ !inputs.sign && needs.build.outputs.version == '0.2.0-rc.1' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL --retry 3 --max-time 100 -o rc1.zip https://cjgun.ru/display/downloads/CJGUN-Display-0.2.0-rc.1-Windows-x64.zip
+          if ($LASTEXITCODE) { throw 'RC1 download failed' }
+          python tools/package-portable.py
+          if ($LASTEXITCODE) { throw 'Portable packaging failed' }
+          Push-Location portable/CJGUN-Display
+          $preview = Join-Path $env:RUNNER_TEMP 'city.png'
+          $process = Start-Process -FilePath '.\CJGUN-Display.exe' -WorkingDirectory $PWD.Path -ArgumentList '--render', 'themes/City.cjtheme', ('"' + $preview + '"') -PassThru
+          if (!$process.WaitForExit(45000) -or $process.ExitCode -ne 0) { throw 'City render failed' }
+          Add-Type -AssemblyName System.Drawing
+          $image = [System.Drawing.Image]::FromFile($preview)
+          try {
+            if ($image.Width -ne 480 -or $image.Height -ne 1920) { throw 'Incorrect preview size' }
+            Write-Output 'City PNG 480x1920 verified'
+          } finally { $image.Dispose() }
+          Get-Content SHA256SUMS.txt | ForEach-Object {
+            $hash, $file = $_ -split '  ', 2
+            if ((Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw "Checksum mismatch: $file" }
+          }
+          Pop-Location
+      - name: Upload complete portable test
+        if: ${{ !inputs.sign && needs.build.outputs.version == '0.2.0-rc.1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CJGUN-Display-RC1-GitHub-Windows-x64
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14
 
   sign:
     if: inputs.sign && vars.SIGNPATH_ENABLED == 'true' && github.ref_type == 'tag' && github.repository == 'cjgun/CJGUN-Display'
