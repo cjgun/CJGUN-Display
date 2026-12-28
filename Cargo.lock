@@ -257,6 +257,7 @@ dependencies = [
  "serde_json",
  "tao",
  "tiny-skia",
+ "windows",
  "windows-sys 0.61.2",
  "wry",
  "zip",

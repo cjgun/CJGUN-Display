@@ -15,6 +15,7 @@ pub struct Engine {
     bg: Pixmap,
     buf: Pixmap,
     portrait: Vec<u8>,
+    rotated: bool,
     font: Font,
     cache: HashMap<(u16, char), Glyph>,
     history: HashMap<String, VecDeque<u16>>,
@@ -65,7 +66,8 @@ impl Engine {
             theme,
             buf: bg.clone(),
             bg,
-            portrait: vec![0; 480 * 1920 * 4],
+            portrait: Vec::new(),
+            rotated: false,
             font: Font::from_bytes(
                 include_bytes!("../ui/RussoOne.ttf") as &[u8],
                 Default::default(),
@@ -253,10 +255,10 @@ impl Engine {
     }
     pub fn prepare(&mut self, flip: bool) {
         let src = self.buf.data();
-        if self.theme.landscape() || flip {
+        self.rotated = self.theme.landscape() || flip;
+        if self.rotated {
+            self.portrait.resize(src.len(), 0);
             rotate(src, &mut self.portrait, self.theme.landscape(), flip);
-        } else {
-            self.portrait.copy_from_slice(src);
         }
     }
     /// One packet per frame. Stick to JPEG once a detailed theme exceeds
@@ -270,6 +272,13 @@ impl Engine {
             *prefer_jpeg = true;
         }
         self.jpeg()
+    }
+    pub fn screen_rgba(&self) -> &[u8] {
+        if self.rotated {
+            &self.portrait
+        } else {
+            self.buf.data()
+        }
     }
     pub fn packet_png(&mut self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(500000);
@@ -285,13 +294,13 @@ impl Engine {
             p.set_compression(png::Compression::Fast);
             p.write_header()
                 .unwrap()
-                .write_image_data(&self.portrait)
+                .write_image_data(self.screen_rgba())
                 .unwrap();
         }
         bytes
     }
     pub fn jpeg(&self) -> Result<Vec<u8>> {
-        let data = &self.portrait;
+        let data = self.screen_rgba();
         for quality in [90, 78, 62] {
             let mut bytes = Vec::with_capacity(150000);
             jpeg_encoder::Encoder::new(&mut bytes, quality)
@@ -342,6 +351,7 @@ fn orientation() {
 #[test]
 fn busy_background_selects_jpeg() {
     let mut scene = Engine::new(crate::SCENES[1]).unwrap();
+    scene.prepare(false);
     let mut n: u32 = 17;
     for px in scene.portrait.chunks_exact_mut(4) {
         n = n.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -415,7 +425,7 @@ fn video_probe() {
     for i in 0..120 {
         engine.update(&data::sample(i));
         engine.prepare(false);
-        input.write_all(&engine.portrait).unwrap();
+        input.write_all(engine.screen_rgba()).unwrap();
     }
     drop(input);
     assert!(ff.wait().unwrap().success());
@@ -464,4 +474,21 @@ fn video_probe() {
     );
     std::fs::remove_file(annex).unwrap();
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn borrow_upright_pixels_and_reuse_rotation_buffer() {
+    let mut e = Engine::new(crate::SCENES[3]).unwrap();
+    e.update(&data::sample(3));
+    e.prepare(false);
+    assert_eq!(e.portrait.capacity(), 0);
+    assert_eq!(e.screen_rgba().as_ptr(), e.buf.data().as_ptr());
+    let original = e.packet_png();
+    e.prepare(true);
+    let allocation = e.screen_rgba().as_ptr();
+    assert_ne!(original, e.packet_png());
+    e.prepare(false);
+    assert_eq!(original, e.packet_png());
+    e.prepare(true);
+    assert_eq!(allocation, e.screen_rgba().as_ptr());
 }

@@ -1,10 +1,15 @@
-#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
-#![cfg_attr(not(windows), allow(dead_code))]
+#![cfg_attr(
+    all(windows, not(test), not(feature = "video-probe")),
+    windows_subsystem = "windows"
+)]
+#![cfg_attr(any(not(windows), feature = "video-probe"), allow(dead_code))]
 mod data;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod host;
+#[cfg(all(windows, feature = "video-probe"))]
+mod media;
 mod metrics;
 #[cfg(windows)]
 mod nvml;
@@ -17,6 +22,8 @@ mod settings;
 #[cfg(windows)]
 mod shell;
 mod theme;
+#[cfg(any(feature = "video-probe", test))]
+mod video;
 use render::Engine;
 use std::time::Instant;
 
@@ -68,6 +75,11 @@ fn paired_layouts() {
     }
 }
 
+#[cfg(all(windows, feature = "video-probe"))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    media::run()
+}
+#[cfg(not(all(windows, feature = "video-probe")))]
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() >= 2 && args[1] == "--bench" {

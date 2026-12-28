@@ -1,0 +1,444 @@
+// Windows-only offline probe. No virtual monitor is installed and USB is never opened.
+use crate::{
+    video::{self, Trial, BYTES, FRAMES, HEIGHT, WIDTH},
+    Engine, SCENES,
+};
+use std::{
+    io::Write,
+    mem::ManuallyDrop,
+    ptr,
+    time::{Duration, Instant},
+};
+use windows::{
+    core::{Interface, VARIANT},
+    Win32::{Graphics::Dxgi::*, Media::MediaFoundation::*, System::Com::*},
+};
+use windows_sys::Win32::{
+    Foundation::FILETIME,
+    System::Threading::{GetCurrentProcess, GetProcessTimes},
+};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn cpu_ms() -> Result<f64> {
+    let mut created = FILETIME::default();
+    let mut ended = created;
+    let mut kernel = created;
+    let mut user = created;
+    let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) + t.dwLowDateTime as u64;
+    if unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut ended,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok((ticks(user) + ticks(kernel)) as f64 / 10000.)
+}
+unsafe fn encoders(hw: bool) -> Result<Vec<(String, IMFActivate)>> {
+    let mut list = Vec::new();
+    if hw {
+        if let Ok(dxgi) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            let mut index = 0;
+            while let Ok(adapter) = dxgi.EnumAdapters1(index) {
+                index += 1;
+                let Ok(desc) = adapter.GetDesc1() else {
+                    continue;
+                };
+                if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                    continue;
+                }
+                let name = String::from_utf16_lossy(
+                    &desc.Description[..desc
+                        .Description
+                        .iter()
+                        .position(|v| *v == 0)
+                        .unwrap_or(desc.Description.len())],
+                );
+                let id = desc.AdapterLuid;
+                let luid = [id.LowPart.to_le_bytes(), id.HighPart.to_le_bytes()].concat();
+                if let Ok(items) = enumerate(true, Some(&luid)) {
+                    list.extend(items.into_iter().map(|mft| (name.clone(), mft)));
+                }
+            }
+        }
+    }
+    // Older drivers sometimes publish only a non-adapter-specific registration.
+    let mut names = std::collections::BTreeSet::new();
+    for (_, mft) in &list {
+        names.insert(encoder_name(mft));
+    }
+    if let Ok(items) = enumerate(hw, None) {
+        for mft in items {
+            if names.insert(encoder_name(&mft)) {
+                list.push((String::new(), mft));
+            }
+        }
+    }
+    Ok(list)
+}
+unsafe fn encoder_name(act: &IMFActivate) -> String {
+    let mut s = [0; 512];
+    let _ = act.GetString(&MFT_FRIENDLY_NAME_Attribute, &mut s, None);
+    String::from_utf16_lossy(&s[..s.iter().position(|v| *v == 0).unwrap_or(s.len())])
+}
+unsafe fn enumerate(hw: bool, luid: Option<&[u8]>) -> Result<Vec<IMFActivate>> {
+    let ty = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_H264,
+    };
+    let flags = if hw {
+        MFT_ENUM_FLAG_HARDWARE
+    } else {
+        MFT_ENUM_FLAG_SYNCMFT
+    };
+    let mut items = ptr::null_mut();
+    let mut count = 0;
+    if let Some(id) = luid {
+        let mut attrs = None;
+        MFCreateAttributes(&mut attrs, 1)?;
+        let attrs = attrs.ok_or("no attributes")?;
+        attrs.SetBlob(&MFT_ENUM_ADAPTER_LUID, id)?;
+        MFTEnum2(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            flags,
+            None,
+            Some(&ty),
+            &attrs,
+            &mut items,
+            &mut count,
+        )?;
+    } else {
+        MFTEnumEx(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            flags,
+            None,
+            Some(&ty),
+            &mut items,
+            &mut count,
+        )?;
+    }
+    let mut found = Vec::new();
+    if !items.is_null() {
+        for n in 0..count as usize {
+            if let Some(encoder) = items.add(n).read() {
+                found.push(encoder)
+            }
+        }
+        CoTaskMemFree(Some(items.cast()));
+    }
+    Ok(found)
+}
+unsafe fn format(output: bool) -> Result<IMFMediaType> {
+    let media = MFCreateMediaType()?;
+    media.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    media.SetUINT64(&MF_MT_FRAME_SIZE, ((WIDTH as u64) << 32) | HEIGHT as u64)?;
+    media.SetUINT64(&MF_MT_FRAME_RATE, (30 << 32) | 1)?;
+    media.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
+    media.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as _)?;
+    if output {
+        media.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+        media.SetUINT32(&MF_MT_AVG_BITRATE, 4_000_000)?;
+        media.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as _)?;
+    } else {
+        media.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+        media.SetUINT32(&MF_MT_DEFAULT_STRIDE, WIDTH as _)?;
+        media.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0 as _)?;
+    }
+    Ok(media)
+}
+unsafe fn input(frame: usize, engine: &mut Engine, alignment: u32) -> Result<IMFSample> {
+    let mut data = crate::data::sample(frame);
+    data["time"] = serde_json::json!(format!("12:42:{:02}", 18 + frame / 30));
+    data["date"] = serde_json::json!("28.12.2026");
+    data["day"] = serde_json::json!("ПОНЕДЕЛЬНИК");
+    engine.update(&data);
+    engine.prepare(false);
+    let sample = MFCreateSample()?;
+    let buf = MFCreateAlignedMemoryBuffer(BYTES as u32, alignment)?;
+    let mut p = ptr::null_mut();
+    buf.Lock(&mut p, None, None)?;
+    // The newly allocated MF buffer is exclusively locked for BYTES bytes.
+    video::nv12(
+        engine.screen_rgba(),
+        std::slice::from_raw_parts_mut(p, BYTES),
+        WIDTH,
+    );
+    buf.Unlock()?;
+    buf.SetCurrentLength(BYTES as u32)?;
+    sample.AddBuffer(&buf)?;
+    let time = |f: usize| f as i64 * 10_000_000 / 30;
+    sample.SetSampleTime(time(frame))?;
+    sample.SetSampleDuration(time(frame + 1) - time(frame))?;
+    Ok(sample)
+}
+
+unsafe fn output(mft: &IMFTransform, id: u32, bytes: &mut Vec<u8>) -> Result<bool> {
+    let info = mft.GetOutputStreamInfo(id)?;
+    let mut packet = MFT_OUTPUT_DATA_BUFFER {
+        dwStreamID: id,
+        ..Default::default()
+    };
+    if info.dwFlags
+        & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32
+        == 0
+    {
+        let sample = MFCreateSample()?;
+        let buf = MFCreateAlignedMemoryBuffer(
+            info.cbSize.max(BYTES as u32),
+            info.cbAlignment.saturating_sub(1),
+        )?;
+        sample.AddBuffer(&buf)?;
+        packet.pSample = ManuallyDrop::new(Some(sample));
+    }
+    let status = mft.ProcessOutput(0, std::slice::from_mut(&mut packet), &mut 0);
+    // windows-rs models these COM out-parameters as ManuallyDrop.
+    let sample = ManuallyDrop::take(&mut packet.pSample);
+    drop(ManuallyDrop::take(&mut packet.pEvents));
+    if let Err(e) = status {
+        if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
+            return Ok(false);
+        }
+        return Err(e.into());
+    }
+    let buf = sample.ok_or("empty output")?.ConvertToContiguousBuffer()?;
+    let mut p = ptr::null_mut();
+    let mut len = 0;
+    buf.Lock(&mut p, None, Some(&mut len))?;
+    if len != 0 {
+        bytes.extend_from_slice(std::slice::from_raw_parts(p, len as usize));
+    }
+    buf.Unlock()?;
+    if len == 0 {
+        return Err("empty packet".into());
+    }
+    Ok(true)
+}
+unsafe fn bench(mft: IMFTransform, hardware: bool, name: String) -> Result<(Trial, Vec<u8>)> {
+    let events = if hardware {
+        mft.GetAttributes()?
+            .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
+        Some(mft.cast::<IMFMediaEventGenerator>()?)
+    } else {
+        None
+    };
+    if let Ok(attr) = mft.GetAttributes() {
+        let _ = attr.SetUINT32(&MF_LOW_LATENCY, 1);
+    }
+    if let Ok(api) = mft.cast::<ICodecAPI>() {
+        let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+        let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32));
+    }
+    let mut ins = [0];
+    let mut outs = [0];
+    if let Err(e) = mft.GetStreamIDs(&mut ins, &mut outs) {
+        if e.code() != windows::Win32::Foundation::E_NOTIMPL {
+            return Err(e.into());
+        }
+    }
+    let (i, o) = (ins[0], outs[0]);
+    mft.SetOutputType(o, &format(true)?, 0)
+        .map_err(|e| format!("output format {e}"))?;
+    mft.SetInputType(i, &format(false)?, 0)
+        .map_err(|e| format!("input format {e}"))?;
+    let mut info = MFT_INPUT_STREAM_INFO::default();
+    mft.GetInputStreamInfo(i, &mut info)?;
+    let mut engine = Engine::new(SCENES[3])?;
+    let mut bytes = Vec::with_capacity(2_000_000);
+    let mut started = Vec::with_capacity(FRAMES);
+    let mut latency = Vec::with_capacity(FRAMES);
+    mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+        .map_err(|e| format!("begin {e}"))?;
+    mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+        .map_err(|e| format!("stream {e}"))?;
+    let cpu = cpu_ms()?;
+    let begin = Instant::now();
+    loop {
+        if begin.elapsed() > Duration::from_secs(8) {
+            return Err("encoder timeout".into());
+        }
+        let read = if let Some(source) = &events {
+            let ev = match source.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                Ok(event) => event,
+                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            ev.GetStatus()?.ok().map_err(|e| format!("event {e}"))?;
+            #[allow(non_upper_case_globals)]
+            match MF_EVENT_TYPE(ev.GetType()? as i32) {
+                METransformDrainComplete => break,
+                METransformHaveOutput => output(&mft, o, &mut bytes)?,
+                METransformNeedInput if started.len() < FRAMES => false,
+                _ => continue,
+            }
+        } else if started.is_empty() {
+            false
+        } else {
+            output(&mft, o, &mut bytes)?
+        };
+        if read {
+            let t: &Instant = started.get(latency.len()).ok_or("extra packet")?;
+            latency.push(t.elapsed().as_secs_f64() * 1000.);
+        } else if started.len() < FRAMES {
+            let n = started.len();
+            started.push(Instant::now());
+            let frame = input(n, &mut engine, info.cbAlignment.saturating_sub(1))?;
+            mft.ProcessInput(i, &frame, 0)
+                .map_err(|e| format!("input {e}"))?;
+            if n + 1 == FRAMES {
+                mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, i as _)?;
+                mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
+            }
+        } else if events.is_none() {
+            break;
+        }
+    }
+    let elapsed_ms = begin.elapsed().as_secs_f64() * 1000.;
+    let cpu_ms = cpu_ms()? - cpu;
+    mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0)?;
+    if latency.len() != FRAMES
+        || !(bytes.starts_with(&[0, 0, 1]) || bytes.starts_with(&[0, 0, 0, 1]))
+    {
+        return Err(format!("invalid Annex B stream, {} packets", latency.len()).into());
+    }
+    let first_ms = latency[0];
+    latency.sort_by(f64::total_cmp);
+    let p95_ms = latency[(FRAMES * 95).div_ceil(100) - 1];
+    let trial = Trial {
+        name,
+        hardware,
+        frames: latency.len(),
+        bytes: bytes.len(),
+        elapsed_ms,
+        first_ms,
+        cpu_ms,
+        p95_ms,
+    };
+    Ok((trial, bytes))
+}
+unsafe fn worker(kind: &str, index: usize, out: Option<&std::ffi::OsStr>) -> Result<()> {
+    let hw = kind == "gpu";
+    let list = encoders(hw)?;
+    let (adapter, act) = list.get(index).ok_or("encoder list changed")?;
+    let mut name = encoder_name(act);
+    if !adapter.is_empty() {
+        name = format!("{adapter} / {name}");
+    }
+    let mft = act
+        .ActivateObject::<IMFTransform>()
+        .map_err(|e| format!("{name} activation {e}"))?;
+    let trial = bench(mft, hw, name.clone());
+    let _ = act.ShutdownObject();
+    let (trial, bytes) = trial.map_err(|e| format!("{name} {e}"))?;
+    if let Some(dir) = out {
+        let path = std::path::Path::new(dir).join(format!("{kind}-{index}.h264"));
+        std::fs::File::create_new(path)?.write_all(&bytes)?;
+    }
+    println!("{}", serde_json::to_string(&trial)?);
+    Ok(())
+}
+
+// Driver faults must not block other adapters or the software encoder.
+fn isolated(kind: &str, index: usize, out: Option<&std::ffi::OsStr>) -> Result<Trial> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args(["--trial", kind, &index.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = out {
+        cmd.arg(dir);
+    }
+    let mut worker = cmd.spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while worker.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = worker.kill();
+            let _ = worker.wait();
+            return Err("timeout".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = worker.wait_with_output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "{} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+unsafe fn probe(args: &[std::ffi::OsString]) -> Result<()> {
+    let mode = args.get(1).and_then(|v| v.to_str()).unwrap_or("auto");
+    if mode == "--trial" && matches!(args.len(), 4 | 5) {
+        let kind = args[2].to_str().ok_or("kind")?;
+        if !matches!(kind, "gpu" | "cpu") {
+            return Err("invalid kind".into());
+        }
+        return worker(
+            kind,
+            args[3].to_str().ok_or("index")?.parse()?,
+            args.get(4).map(|d| d.as_os_str()),
+        );
+    }
+    if !matches!(mode, "all" | "auto" | "cpu" | "gpu") || args.len() > 3 {
+        return Err("Usage: Probe.exe [all|auto|gpu|cpu] [new files in an existing folder]".into());
+    }
+    let out = args.get(2).map(|d| d.as_os_str());
+    let mut results = Vec::new();
+    for hw in [true, false] {
+        if (mode == "cpu" && hw) || (mode == "gpu" && !hw) {
+            continue;
+        }
+        let kind = if hw { "gpu" } else { "cpu" };
+        let count = match encoders(hw) {
+            Ok(list) => list.len(),
+            Err(e) => {
+                eprintln!("enumerate hardware={hw} {e}");
+                continue;
+            }
+        };
+        for index in 0..count {
+            match isolated(kind, index, out) {
+                Ok(result) => {
+                    println!("{kind}-{index} {}", serde_json::to_string(&result)?);
+                    results.push(result)
+                }
+                Err(e) => eprintln!("{kind}-{index} unavailable: {e}"),
+            }
+        }
+        if mode == "auto" && video::choose(&results).is_some_and(|(_, fps)| fps == 30) {
+            break;
+        }
+    }
+    match video::choose(&results) {
+        Some((t, fps)) => println!("candidate={} fps={fps}", t.name),
+        None => println!("fallback=Rust PNG/JPEG"),
+    }
+    Ok(())
+}
+pub fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().collect();
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let result = match MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) {
+            Ok(()) => {
+                let test = probe(&args);
+                let _ = MFShutdown();
+                test
+            }
+            Err(e) => Err(e.into()),
+        };
+        CoUninitialize();
+        result
+    }
+}
