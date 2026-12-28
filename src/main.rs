@@ -4,6 +4,9 @@
 )]
 #![cfg_attr(any(not(windows), feature = "video-probe"), allow(dead_code))]
 mod assets;
+mod clip;
+#[cfg(windows)]
+mod clip_job;
 #[cfg(windows)]
 mod codec;
 mod compact;

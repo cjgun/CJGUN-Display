@@ -12,7 +12,7 @@ const out=path.resolve(process.argv[2]);
  state.sampleUs=360;state.data.processor='AMD Ryzen 9 9950X';state.data.uptime=69265;
  state.slots=['CPULOAD','GPULOAD','GPUTEMP','GPUPWR','RAM_GB','GPURAM','DOWNDSPEED','UPSPEED'];
  state.data.metrics=Object.fromEntries([...state.slots,'GPUCLOCK'].map((id,i)=>[id,{name:['Загрузка CPU','Загрузка GPU','Температура GPU','Мощность GPU','Занято ОЗУ','Занято VRAM','Приём','Передача','Частота GPU'][i],formatted:['61%','80%','61°C','376 Вт','37,5 ГБ','20 ГБ','133 Мбит/с','34 Мбит/с','2600 МГц'][i],value:1,group:['CPU','GPU','GPU','GPU','Память','Память','Сеть','Сеть','GPU'][i]}]));
- let sent=[],motionFrames=0;
+ let sent=[],motionFrames=0,clipSave,clipDraft,clipId=0;
  const themes=JSON.parse(require('node:child_process').execFileSync('python3',['-c',`import glob,json,zipfile,pathlib
 print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme.json"))["widgets"] for p in glob.glob("themes/*.cjtheme")}))`]));
  const edits={};
@@ -38,6 +38,12 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
    case 'rate':state.ms=m.ms;break;
    case 'orientation': Object.assign(state,{w:m.landscape?1920:480,h:m.landscape?480:1920,seq:state.seq+1});break;
    case 'compact':state.compact=m.enabled;state.seq++;break;
+   case 'clipPick':
+     state.editor.clip={id:++clipId,name:'City 1080p.mp4',info:{width:1920,height:1080,duration:16000,turn:0}};
+     state.editor.event=[clipId,'Готово'];break;
+   case 'clipPreview':clipDraft=m.edit;break;
+   case 'clipSave':clipSave=m;state.editor.progress=28;state.editor.event=[++clipId,'Обработка видео'];break;
+   case 'clipCancel':state.editor.progress=null;state.editor.event=[++clipId,'Обработка отменена'];break;
    case 'chooseMovie':state.hasMovie=true;break;
    case 'video':state.video=m.options;break;
    case 'startup':state.startup=m.enabled;break;
@@ -204,6 +210,32 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  await p.click('#zoom');await p.waitForFunction(()=>document.querySelector('#bigFrame').src.includes('full=1'));
  await p.click('#close');await p.click('#motion');
  await p.click('#studio');await p.waitForSelector('#layerList .current');
+ await p.click('#clipTab');assert(await p.isEnabled('#clipOpen'));assert(await p.isDisabled('[data-clip=mp4]'));
+ await p.click('#clipOpen');await p.waitForSelector('#clipMeta');
+ assert.equal(await p.inputValue('#clipEnd'),'16');
+ await p.fill('#clipStart','2');await p.fill('#clipEnd','1');assert(await p.isDisabled('[data-clip=apply]'));
+ await p.fill('#clipEnd','14');await p.selectOption('#clipSpeed','1.5');
+ assert((await p.textContent('#clipLength')).includes('8 с'));
+ for(const fit of ['contain','stretch','blur','cover'])await p.click('[data-fit='+fit+']');
+ await p.selectOption('#clipTurn','1');
+ const rect=await p.locator('#bezel').boundingBox();
+ const cx=rect.x+rect.width/2,cy=rect.y+rect.height/2;
+ await p.mouse.move(cx,cy);await p.mouse.wheel(0,-120);await p.waitForFunction(()=>clip.edit.zoom>1);
+ await p.mouse.down();await p.mouse.move(cx+19,cy+6,{steps:4});await p.mouse.up();
+ await p.waitForFunction(()=>clip.edit.x!==0);assert(await p.isHidden('#large'));
+ await p.waitForTimeout(100);assert(clipDraft.x!==0&&clipDraft.turn===1&&clipDraft.zoom>1);
+ await p.mouse.move(0,0);await p.screenshot({path:out+'/clip.png'});
+ await p.setViewportSize({width:780,height:540});await p.screenshot({path:out+'/clip-small.png'});
+ assert(await p.evaluate(()=>['clipSource','clipControls','clipActions'].every(id=>$(id).scrollWidth<=$(id).clientWidth+1)));
+ await p.setViewportSize({width:1220,height:800});
+ for(const action of ['mp4','theme','apply']){
+   await p.click('[data-clip='+action+']');await p.waitForSelector('#clipCancel');
+   assert.equal(clipSave.action,action);assert.deepEqual(clipSave.edit,clipDraft);
+   assert.equal(clipSave.key,state.editor.key);assert(await p.isDisabled('#layersTab'));
+   await p.click('#clipCancel');await p.waitForSelector('#clipButtons');
+ }
+ await p.click('#clipReset');assert.equal(await p.inputValue('#clipZoom'),'100');
+ await p.click('#clipClear');await p.click('#layersTab');
  const original=await p.locator('#layerList>div').count();
  await p.click('#addLayer');await p.selectOption('#kind','chart');await p.click('#insertLayer');
  await p.selectOption('#plot','area');await p.selectOption('#span','30');await p.fill('#weight','6');await p.press('#weight','Tab');

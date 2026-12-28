@@ -384,6 +384,19 @@ impl Package {
         studio: &Studio,
         background: Background,
     ) -> Result<()> {
+        self.export_edit(path, dir, slot, scene, wide, studio, background, None)
+    }
+    pub fn export_edit(
+        &self,
+        path: &Path,
+        dir: &Path,
+        slot: Option<bool>,
+        scene: usize,
+        wide: bool,
+        studio: &Studio,
+        background: Background,
+        clip: Option<&Path>,
+    ) -> Result<()> {
         let mut meta = self.meta.clone();
         meta.layouts.sort_by_key(|s| *s != Side::from_wide(wide));
         meta.background = background;
@@ -402,7 +415,16 @@ impl Package {
             }
             Background::Movie => {
                 meta.videos = vec![Side::from_wide(wide)];
-                movies.push(dir.join("background.mp4"))
+                movies.push(
+                    clip.map(Path::to_path_buf)
+                        .unwrap_or_else(|| dir.join("background.mp4")),
+                );
+                // Keep a separately authored movie for the opposite orientation.
+                let other = Side::from_wide(!wide);
+                if clip.is_some() && self.meta.videos.contains(&other) {
+                    meta.videos.push(other);
+                    movies.push(self.movie_path(dir, slot.ok_or(INVALID)?, !wide)?);
+                }
             }
             _ => meta.videos.clear(),
         }

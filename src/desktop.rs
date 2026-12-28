@@ -63,6 +63,17 @@ enum Cmd {
         enabled: bool,
     },
     ChooseMovie,
+    ClipPick,
+    ClipPreview {
+        edit: Option<crate::clip::Edit>,
+    },
+    ClipSave {
+        key: String,
+        design: Design,
+        edit: Option<crate::clip::Edit>,
+        action: crate::clip_job::Action,
+    },
+    ClipCancel,
     Inspect {
         enabled: bool,
     },
@@ -106,6 +117,7 @@ enum Notify {
 }
 #[derive(Default)]
 struct Preview {
+    clip: Option<Arc<crate::clip::Preview>>,
     gallery: Arc<Mutex<crate::gallery::Gallery>>,
     sample: Arc<Vec<u8>>,
     draft: Option<Arc<Design>>,
@@ -210,6 +222,10 @@ fn worker(
     let mut mini = None;
     let mut small = None;
     let mut mini_key = None;
+    let mut clip_source: Option<(PathBuf, crate::clip::Info)> = None;
+    let mut job: Option<crate::clip_job::Job> = None;
+    let mut clip_event = (0u64, String::new());
+    let mut clip_id = 0u64;
     let mut has_movie = settings::directory().is_some_and(|p| p.join("background.mp4").is_file());
 
     loop {
@@ -238,6 +254,10 @@ fn worker(
         if rotating {
             wait = wait.min(cycle_at.saturating_duration_since(Instant::now()));
         }
+        if job.is_some() {
+            wait = wait.min(Duration::from_millis(150))
+        }
+        let mut requested = None;
         let mut automatic = false;
         match rx.recv_timeout(wait) {
             Err(RecvTimeoutError::Disconnected) => break,
@@ -340,6 +360,11 @@ fn worker(
                         cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
                     }
                     Cmd::Editing { enabled } => {
+                        if !enabled {
+                            job = None;
+                            clip_source = None;
+                            shared.lock().unwrap().clip = None;
+                        }
                         editing = enabled && !compact;
                         shared.lock().unwrap().draft = None;
                         cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
@@ -419,6 +444,108 @@ fn worker(
                             }
                         }
                     }
+                    Cmd::ClipPick if editing && mode == Mode::Idle && job.is_none() => {
+                        let pick = || -> Result<_, String> {
+                            let Some(path) = settings::choose_file(owner, false, false)? else {
+                                return Ok(None);
+                            };
+                            let info = crate::clip_job::probe(&path)?;
+                            Ok(Some((path, info)))
+                        };
+                        clip_event.0 += 1;
+                        clip_event.1 = match pick() {
+                            Ok(Some(src)) => {
+                                clip_source = Some(src);
+                                clip_id += 1;
+                                shared.lock().unwrap().clip = None;
+                                "Открыт новый ролик".into()
+                            }
+                            Ok(None) => "Выбор отменён".into(),
+                            Err(e) => e,
+                        };
+                    }
+                    Cmd::ClipPreview { edit } if editing && job.is_none() => {
+                        shared.lock().unwrap().clip =
+                            clip_source.as_ref().and_then(|(path, info)| {
+                                edit.filter(|e| e.valid(info.duration)).map(|edit| {
+                                    Arc::new(crate::clip::Preview {
+                                        source: path.clone(),
+                                        edit,
+                                    })
+                                })
+                            });
+                        continue;
+                    }
+                    Cmd::ClipCancel => {
+                        job = None;
+                        clip_event.0 += 1;
+                        clip_event.1 = "Обработка отменена".into();
+                    }
+                    Cmd::ClipSave {
+                        key: target,
+                        design,
+                        edit,
+                        action,
+                    } if job.is_none() => {
+                        use crate::clip_job::Action;
+                        let save = || -> Result<String, String> {
+                            if !editing
+                                || mode != Mode::Idle
+                                || target != key
+                                || !design.valid(&engine.theme)
+                            {
+                                return Err("Проверьте макет и остановите вывод".into());
+                            }
+                            let mut draft = studio.clone();
+                            draft.designs.insert(key.clone(), design);
+                            if let Some(edit) = edit {
+                                let (src, info) =
+                                    clip_source.as_ref().ok_or("Сначала откройте ролик")?;
+                                if !edit.valid(info.duration) {
+                                    return Err("Проверьте начало, конец и скорость".into());
+                                }
+                                job = crate::clip_job::Job::start(
+                                    action,
+                                    owner,
+                                    key.clone(),
+                                    draft,
+                                    src,
+                                    edit,
+                                    landscape,
+                                    video.fps,
+                                )?;
+                                return Ok(if job.is_some() {
+                                    "Обработка видео"
+                                } else {
+                                    "Сохранение отменено"
+                                }
+                                .into());
+                            }
+                            if action != Action::Theme {
+                                return Err("Сначала откройте ролик".into());
+                            }
+                            let Some(path) = settings::choose_file(owner, true, true)? else {
+                                return Ok("Сохранение отменено".into());
+                            };
+                            let dir = settings::directory().ok_or("Нет папки профиля")?;
+                            let p = package::active(&dir, slot, current, landscape, black)?;
+                            if video.background == Background::Movie {
+                                package::video_check(&dir.join("background.mp4"))?
+                            }
+                            p.export(
+                                &path,
+                                &dir,
+                                slot,
+                                current,
+                                landscape,
+                                &draft,
+                                video.background,
+                            )?;
+                            Ok("Копия темы сохранена".into())
+                        };
+                        clip_event.0 += 1;
+                        clip_event.1 = save().unwrap_or_else(|e| e);
+                    }
                     Cmd::ChooseMovie if mode == Mode::Idle && !compact => {
                         match settings::choose_movie(owner) {
                             Ok(true) => {
@@ -457,6 +584,9 @@ fn worker(
                     Cmd::Visible { value } => {
                         visible = value;
                         if !visible {
+                            job = None;
+                            clip_source = None;
+                            shared.lock().unwrap().clip = None;
                             inspect = false;
                             editing = false;
                             confirming = false;
@@ -520,38 +650,13 @@ fn worker(
                         id,
                         landscape: wide,
                     } if !compact && !editing && mode == Mode::Idle => {
-                        let mut open = || -> Result<Option<(usize, Engine)>, String> {
-                            if let Some(bytes) = crate::builtin(id, wide) {
-                                return Ok(Some((id, Engine::new(bytes)?)));
+                        if let Some(bytes) = crate::builtin(id, wide) {
+                            imported = Some((id, Engine::new(bytes)))
+                        } else {
+                            match gallery.lock().unwrap().path(id, wide) {
+                                Ok(path) => requested = Some((path, wide)),
+                                Err(e) => note = e,
                             }
-                            let path = gallery.lock().unwrap().path(id, wide)?;
-                            let dir = settings::directory().ok_or("Нет папки профиля")?;
-                            let pending = !slot.unwrap_or(true);
-                            let p = Package::stage(&dir, pending, &path, package::video_check)?;
-                            if let Some(id) = p.builtin {
-                                return Ok(Some((
-                                    id,
-                                    Engine::new(crate::builtin(id, p.first()).unwrap())?,
-                                )));
-                            }
-                            let e = p.engine(wide)?;
-                            if !package::same_import(&dir, slot, pending) {
-                                let mut changed = studio.clone();
-                                for wide in [false, true] {
-                                    changed.designs.remove(&studio::key(SCENES.len(), wide));
-                                }
-                                changed.save().map_err(|_| "Не удалось сохранить профиль")?;
-                                studio = changed;
-                            }
-                            slot = Some(pending);
-                            video = p.options(video);
-                            book = Some(p);
-                            Ok(Some((SCENES.len(), e)))
-                        };
-                        match open() {
-                            Ok(Some((id, e))) => imported = Some((id, Ok(e))),
-                            Ok(None) => {}
-                            Err(err) => note = err,
                         }
                     }
                     Cmd::Export if !compact && !editing && mode == Mode::Idle => {
@@ -626,6 +731,79 @@ fn worker(
                         mode = Mode::Stopping;
                     }
                     _ => {}
+                }
+            }
+        }
+        let finished = job.as_mut().map(|j| j.ready());
+        let mut completed = None;
+        if let Some(result) = finished {
+            quiet = false;
+            if !matches!(result, Ok(false)) {
+                let j = job.take().unwrap();
+                clip_event.0 += 1;
+                clip_event.1 = match result.and_then(|_| {
+                    if j.key != key || !editing || mode != Mode::Idle {
+                        return Err("Тема изменилась".into());
+                    }
+                    j.finish(slot, current, landscape, black)
+                }) {
+                    Ok(Some(path)) => {
+                        requested = Some((path, landscape));
+                        completed = Some(j);
+                        String::new()
+                    }
+                    Ok(None) => {
+                        if j.action == crate::clip_job::Action::Mp4 {
+                            "MP4 сохранён".into()
+                        } else {
+                            "Копия темы сохранена".into()
+                        }
+                    }
+                    Err(e) => e,
+                };
+            }
+        }
+        if let Some((path, wide)) = requested {
+            let mut open = || -> Result<Option<(usize, Engine)>, String> {
+                let dir = settings::directory().ok_or("Нет папки профиля")?;
+                let pending = !slot.unwrap_or(true);
+                let p = Package::stage(&dir, pending, &path, package::video_check)?;
+                if let Some(id) = p.builtin {
+                    return Ok(Some((
+                        id,
+                        Engine::new(crate::builtin(id, p.first()).unwrap())?,
+                    )));
+                }
+                let e = p.engine(wide)?;
+                if !package::same_import(&dir, slot, pending) {
+                    let mut changed = studio.clone();
+                    for wide in [false, true] {
+                        changed.designs.remove(&studio::key(SCENES.len(), wide));
+                    }
+                    changed.save().map_err(|_| "Не удалось сохранить профиль")?;
+                    studio = changed;
+                }
+                slot = Some(pending);
+                video = p.options(video);
+                book = Some(p);
+                Ok(Some((SCENES.len(), e)))
+            };
+            match open() {
+                Ok(Some((id, e))) => {
+                    if completed.is_some() {
+                        revision += 1;
+                        clip_source = None;
+                        shared.lock().unwrap().clip = None;
+                        clip_event.1 = "Видеофон применён к копии темы".into();
+                    }
+                    imported = Some((id, Ok(e)))
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if completed.is_some() {
+                        clip_event.1 = e.clone()
+                    }
+                    note = e
                 }
             }
         }
@@ -902,8 +1080,9 @@ fn worker(
         }
         let size = shared.lock().unwrap().frame.len();
         let shown = mini.as_ref().unwrap_or(&engine);
+        let clip=clip_source.as_ref().map(|(path,info)|json!({"id":clip_id,"name":path.file_name().unwrap_or_default().to_string_lossy(),"info":info}));
         let editor = editing
-            .then(|| json!({"key":key,"base":base,"design":engine.design,"revision":revision}));
+            .then(|| json!({"key":key,"clip":clip,"event":clip_event,"progress":job.as_ref().map(|j|j.percent()),"base":base,"design":engine.design,"revision":revision}));
         let state = json!({"picked":picked,"paired":book.as_ref().is_some_and(Package::paired),"bundled":book.as_ref().is_some_and(Package::has_video),"generation":generation,"editor":editor,"cycle":studio.cycle,"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
             "seq":sequence,"scene":current,"ms":interval,"brightness":brightness,"flip":flip,
             "count":count,"vendor":vendor,"canReconnect":recovery.can_release(mode)&&!resume,"live":matches!(mode,Mode::Live|Mode::Waiting|Mode::Releasing),"waiting":matches!(mode,Mode::Waiting|Mode::Releasing) || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
@@ -959,7 +1138,7 @@ fn open(
             }
             if req.uri().path()=="/motion" {
                 let v=shared.lock().unwrap();
-                let r=crate::motion::Request{sample:v.sample.clone(),draft:v.draft.clone(),full:req.uri().query().is_some_and(|s|s.starts_with("full=1")),reply:responder};
+                let r=crate::motion::Request{sample:v.sample.clone(),draft:v.draft.clone(),clip:v.clip.clone(),full:req.uri().query().is_some_and(|s|s.starts_with("full=1")),reply:responder};
                 drop(v);
                 if let Err(e)=motion.try_send(r){match e{mpsc::TrySendError::Full(r)|mpsc::TrySendError::Disconnected(r)=>r.finish(None)}}
                 return;

@@ -277,7 +277,7 @@ window.refresh=async()=>{
  finally{busy=false;if(again){again=false;window.refresh()}}
 };
 $('large').onclose=()=>{$('bigFrame').removeAttribute('src');syncMotion(true)};
-$('zoom').onclick=()=>{if(!playing&&!editing)$('bigFrame').src='/frame?seq='+view.seq;$('large').showModal();syncMotion(true)};
+$('zoom').onclick=e=>{if(clipTab&&clip&&e.target.closest('#bezel'))return;if(!playing&&!editing)$('bigFrame').src='/frame?seq='+view.seq;$('large').showModal();syncMotion(true)};
 $('close').onclick=()=>$('large').close();
 $('large').onclick=e=>{if(e.target===$('large'))$('large').close()};
 all('[data-id]').forEach(el=>el.onclick=()=>post('scene',{id:Number(el.dataset.id)}));
@@ -375,7 +375,7 @@ function syncMotion(force=false){
  $('motion').setAttribute('aria-pressed',String(enabled));
  put('motion',enabled?'Ⅱ Пауза':'▶ Анимация');
  $('motionLabel').classList.remove('warn');
- put('motionLabel',effectName[view.video?.background||'theme']);
+ put('motionLabel',clip?'Видеофон':effectName[view.video?.background||'theme']);
  if(view.compact||tab!=='screen'||document.hidden)return;
  if(!enabled&&(!editing||!force)){
    if(!editing&&view.seq){$('frame').src='/preview?seq='+view.seq;if($('large').open)$('bigFrame').src='/frame?seq='+view.seq}
@@ -447,6 +447,8 @@ $('cycleApply').onclick=()=>{
 };
 function editorMode(on){
  editing=on;editKey='';layout=null;unsaved=false;saving=false;
+ clearTimeout(clipTimer);clip=null;clipId=0;clipEvent=0;clipBusy=false;clipPanel(false);showCrop();
+ put('clipMessage','');
  $('screen').classList.toggle('editing',on);
  all('.layerStack,.inspector').forEach(el=>el.hidden=!on);
  $('studio').setAttribute('aria-pressed',String(on));
@@ -459,8 +461,8 @@ function editorMode(on){
 }
 function leaveEditor(next){
  const finish=()=>{editorMode(false);next()};
- if(saving)return;
- if(!unsaved){finish();return}
+ if(saving||clipBusy)return;
+ if(!unsaved&&!clip){finish();return}
  $('discard').onclose=()=>{if($('discard').returnValue==='leave')finish()};
  $('discard').returnValue='';$('discard').showModal()
 }
@@ -483,6 +485,7 @@ function syncStudio(s){
  if(!playing&&!editing&&!$('motionLabel').classList.contains('warn'))put('motionLabel',effectName[s.video?.background||'theme']);
  const state=s.editor;
  if(!editing||!state)return;
+ syncClip(state);
  if(state.key!==editKey||state.revision!==savedRevision){
     const same=state.key===editKey;
     editKey=state.key;savedRevision=state.revision;
@@ -525,7 +528,8 @@ function updateDirty(){
  unsaved=JSON.stringify(loaded)!==JSON.stringify(layout);
  put('dirtyLabel',saving?'Сохранение':unsaved?'Черновик · только в окне':'Слои сохранены');
  $('dirtyLabel').classList.toggle('changed',unsaved);
- $('saveDesign').disabled=!unsaved||saving;
+ put('saveDesign',clip?'К видеофону':'Применить');
+ $('saveDesign').disabled=(!unsaved&&!clip)||saving;
  $('revert').disabled=!unsaved||saving;
  document.querySelector('.inspector .fields').inert=saving;
  document.querySelector('.layerStack').inert=saving;
@@ -612,12 +616,150 @@ $('insertLayer').onclick=()=>mutate(layers=>{
 });
 $('restore').onclick=()=>mutate(()=>{layout=structuredClone(view.editor.base);selection=layout.layers.length-1});
 $('revert').onclick=()=>mutate(()=>{layout=structuredClone(loaded);selection=layout.layers.length-1});
-$('saveDesign').onclick=()=>{saving=true;updateDirty();post('saveDesign',{key:editKey,design:layout})};
+$('saveDesign').onclick=()=>{if(clip){clipPanel(true);return}saving=true;updateDirty();post('saveDesign',{key:editKey,design:layout})};
+// The native worker owns video paths. This draft never changes the USB stream.
+let clip=null,clipId=0,clipEvent=0,clipBusy=false,clipTab=false,clipPan=null,clipTimer;
+const fitHints={cover:'Заполняет весь экран, обрезая края.',contain:'Весь кадр с чёрными полями.',blur:'Весь кадр на размытой копии видео.',stretch:'Заполняет экран с изменением пропорций.'};
+function clipPanel(on){
+ clipTab=on;
+ $('screen').classList.toggle('clipping',on);
+ $('clipTab').setAttribute('aria-pressed',String(on));
+ $('layersTab').setAttribute('aria-pressed',String(!on));
+ for(const id of ['clipSource','clipControls','clipActions'])$(id).hidden=!on;
+ if(layout)outline();
+ clipButtons()
+}
+let resumeClip=false;
+function clipError(){
+ if(!clip)return '';
+ const {start,end,speed}=clip.edit;
+ if(!$('clipStart').value||!$('clipEnd').value||start<0||end>clip.info.duration||end-start<100)return 'Проверьте границы. Минимум 0,1 с.';
+ return end-start>180000*speed?'Сократите результат до 180 с.':''
+}
+function clipButtons(){
+ const locked=!!(view.live||view.pending||clipBusy||saving||!layout),error=clipError();
+ $('clipStop').hidden=!view.live;
+ $('clipOpen').disabled=locked;
+ $('clipReset').disabled=locked||!clip;
+ $('clipFields').disabled=locked||!clip;
+ $('clipMeta').hidden=!clip;
+ $('clipMeta').inert=locked;
+ $('layersTab').disabled=clipBusy;
+ $('clipButtons').hidden=clipBusy;
+ $('clipCancel').hidden=!clipBusy;
+ $('eco').disabled=clipBusy;
+ $('clipProgress').hidden=!clipBusy;
+ all('[data-clip]').forEach(b=>b.disabled=locked||!!error||(!clip&&b.dataset.clip!=='theme'));
+ put('clipIntro',view.live?'Остановите вывод перед заменой фона.':clip?'Выберите другой MP4 для замены.':'Откройте MP4 с кодеком H.264. Размер подстроится под панель.');
+ put('clipLength',error||(!clip?'':'Итог · '+fmt((clip.edit.end-clip.edit.start)/clip.edit.speed/1000,' с',2)+' · '+videoOptions(view).fps+' кадр/с'));
+ $('clipLength').classList.toggle('invalid',!!error);
+ $('screen').classList.toggle('panning',clipTab&&!!clip&&!locked);
+}
+function showCrop(){
+ const e=clip?.edit;
+ all('[data-fit]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.fit===(e?.fit||'cover'))));
+ put('fitText',fitHints[e?.fit||'cover']);
+ $('clipTurn').value=e?.turn||0;
+ $('clipZoom').value=Math.round(100*(e?.zoom||1));
+ $('clipLight').value=e?.brightness??100;
+ put('zoomValue',$('clipZoom').value+'%');put('lightValue',$('clipLight').value+'%');
+ clipButtons()
+}
+function previewCrop(){
+ showCrop();clearTimeout(clipTimer);
+ if(clipError())return;
+ clipTimer=setTimeout(()=>{
+   if(!editing||clipBusy)return;
+   post('clipPreview',{edit:clip?.edit||null});
+   if(!playing)syncMotion(true)
+ },32)
+}
+function centerCrop(){Object.assign(clip.edit,{x:0,y:0,zoom:1})}
+function syncClip(state){
+ const [id,message]=state.event||[0,''];
+ if(id!==clipEvent){
+   clipEvent=id;
+   put('clipMessage',message);
+   if(state.clip&&clipId!==state.clip.id){
+    clipId=state.clip.id;
+    const {info,name}=state.clip;
+    clip={info,edit:{fit:'cover',turn:info.turn,zoom:1,x:0,y:0,start:0,end:Math.min(info.duration,180000),speed:1,brightness:100}};
+    put('clipFile',name);put('clipSize',info.width+' × '+info.height+' · '+fmt(info.duration/1000,' с',2));
+    $('clipStart').value=0;$('clipEnd').value=clip.edit.end/1000;
+    $('clipStart').max=$('clipEnd').max=info.duration/1000;$('clipSpeed').value=1;
+    post('clipPreview',{edit:clip.edit});
+    playing=true;syncMotion(true);showCrop();
+    put('clipMessage',info.duration>180000?'Выбраны первые 180 с. Измените границы слева.':'«Применить» откроет копию темы с новым фоном.')
+   }else if(!state.clip&&clip){
+    clip=null;clipId=0;showCrop();playing=true;syncMotion(true)
+   }
+ }
+ const active=state.progress!=null;
+ if(active!==clipBusy){
+   clipBusy=active;$('motion').disabled=active;
+   if(active){resumeClip=playing;playing=false;syncMotion()}
+   else if(resumeClip){playing=true;syncMotion(true)}
+ }
+ if(clipBusy){
+   $('clipProgress').value=state.progress;
+   put('clipMessage','Обработка видео · '+state.progress+'%')
+ }
+ if(clipTab)clipButtons()
+}
+$('layersTab').onclick=()=>{clipPanel(false);updateDirty()};
+$('clipTab').onclick=()=>clipPanel(true);
+$('clipStop').onclick=()=>{if(view.live)post('stop')};
+$('clipOpen').onclick=()=>{put('clipMessage','Выберите файл MP4…');post('clipPick')};
+$('clipCancel').onclick=()=>post('clipCancel');
+$('clipClear').onclick=()=>{clip=null;put('clipMessage','Новый ролик убран');previewCrop()};
+$('clipReset').onclick=()=>{
+ centerCrop();Object.assign(clip.edit,{turn:clip.info.turn,fit:'cover',brightness:100});previewCrop()
+};
+all('[data-fit]').forEach(b=>b.onclick=()=>{clip.edit.fit=b.dataset.fit;centerCrop();previewCrop()});
+for(const id of ['clipStart','clipEnd','clipSpeed','clipLight','clipTurn','clipZoom']){
+ $(id).oninput=()=>{
+   if(!clip)return;
+   if(id==='clipTurn')centerCrop();
+   Object.assign(clip.edit,{start:Math.round(1000*$('clipStart').value),end:Math.round(1000*$('clipEnd').value),
+      speed:+$('clipSpeed').value,brightness:+$('clipLight').value,turn:+$('clipTurn').value});
+   if(id==='clipZoom')clip.edit.zoom=+$('clipZoom').value/100;
+   previewCrop()
+ }
+}
+all('[data-clip]').forEach(b=>b.onclick=()=>{
+ if(!layout||clipError()||clipBusy)return;
+ clearTimeout(clipTimer);
+ if(clip)post('clipPreview',{edit:clip.edit});
+ put('clipMessage','Подготовка…');
+ post('clipSave',{key:editKey,design:layout,edit:clip?.edit||null,action:b.dataset.clip})
+});
+$('bezel').addEventListener('wheel',e=>{
+ if(!$('screen').classList.contains('panning'))return;
+ e.preventDefault();clip.edit.zoom=Math.min(4,Math.max(1,clip.edit.zoom-Math.sign(e.deltaY)*0.1));previewCrop()
+},{passive:false});
+$('bezel').onpointerdown=e=>{
+ if(e.button!==0||!$('screen').classList.contains('panning'))return;
+ const {info,edit}=clip,rect=$('bezel').getBoundingClientRect();
+ const [w,h]=edit.turn%2?[info.height,info.width]:[info.width,info.height];
+ const s=edit.fit==='cover'?Math.max(view.w/w,view.h/h):Math.min(view.w/w,view.h/h);
+ const range=(dim,src,px)=>Math.abs(dim-(edit.fit==='stretch'?dim:src*s)*edit.zoom)*px/dim/2;
+ clipPan={x:edit.x,y:edit.y,sx:e.clientX,sy:e.clientY,dx:range(view.w,w,rect.width),dy:range(view.h,h,rect.height)};
+ e.currentTarget.setPointerCapture(e.pointerId);e.preventDefault()
+};
+$('bezel').onpointermove=e=>{
+ if(!clipPan||!clip||!e.currentTarget.hasPointerCapture(e.pointerId))return;
+ const d=clipPan,sign=view.flip?-1:1;
+ const move=(v,delta,range)=>range<0.5?0:Math.min(1,Math.max(-1,v+sign*delta/range));
+ clip.edit.x=move(d.x,e.clientX-d.sx,d.dx);clip.edit.y=move(d.y,e.clientY-d.sy,d.dy);
+ previewCrop()
+};
+$('bezel').onlostpointercapture=()=>{clipPan=null};
+showCrop();
 window.refresh();
 
 function outline(){
  const el=$('outline'),l=currentLayer();
- el.hidden=!editing||!l||!l.opacity;
+ el.hidden=!editing||clipTab||!l||!l.opacity;
  if(el.hidden)return;
  const w=l.widget,k=w.kind[typeOfLayer(l)];
  let x=w.x,y=w.y,width=k.width,height=k.height;

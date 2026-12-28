@@ -137,7 +137,7 @@ pub fn choose_file(owner: isize, theme: bool, save: bool) -> Result<Option<PathB
     let filter: Vec<_> = if theme {
         "CJGUN Display (*.cjtheme)\0*.cjtheme\0\0"
     } else {
-        "MP4 (480x1920, 1920x480)\0*.mp4\0\0"
+        "MP4 (H.264)\0*.mp4\0\0"
     }
     .encode_utf16()
     .collect();
@@ -148,7 +148,9 @@ pub fn choose_file(owner: isize, theme: bool, save: bool) -> Result<Option<PathB
     dlg.lpstrFilter = filter.as_ptr();
     dlg.nFilterIndex = 1;
     dlg.hwndOwner = owner as _;
-    let title: Vec<u16> = if save {
+    let title: Vec<u16> = if save && !theme {
+        "Сохранить видеофон MP4\0"
+    } else if save {
         "Сохранить тему CJGUN Display v2\0"
     } else if theme {
         "Открыть тему CJGUN Display\0"
@@ -168,10 +170,10 @@ pub fn choose_file(owner: isize, theme: bool, save: bool) -> Result<Option<PathB
         dlg.lpstrInitialDir = path.as_ptr();
     }
 
-    let ext: Vec<_> = "cjtheme\0".encode_utf16().collect();
-    if theme {
-        dlg.lpstrDefExt = ext.as_ptr();
-    }
+    let ext: Vec<_> = if theme { "cjtheme\0" } else { "mp4\0" }
+        .encode_utf16()
+        .collect();
+    dlg.lpstrDefExt = ext.as_ptr();
     dlg.Flags = OFN_NOCHANGEDIR
         | OFN_PATHMUSTEXIST
         | OFN_EXPLORER
@@ -202,6 +204,13 @@ pub fn choose_file(owner: isize, theme: bool, save: bool) -> Result<Option<PathB
             .is_some_and(|e| e.eq_ignore_ascii_case("cjtheme"))
     {
         return Err("Выберите файл .cjtheme".into());
+    }
+    if !theme
+        && !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+    {
+        return Err("Выберите файл .mp4".into());
     }
     Ok(Some(path))
 }

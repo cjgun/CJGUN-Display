@@ -168,10 +168,18 @@ unsafe fn enumerate(hw: bool, luid: Option<&[u8]>) -> Result<Vec<IMFActivate>> {
     Ok(found)
 }
 unsafe fn format(output: bool, fps: u32) -> Result<IMFMediaType> {
+    sized_format(output, fps, WIDTH, HEIGHT)
+}
+unsafe fn sized_format(
+    output: bool,
+    fps: u32,
+    width: usize,
+    height: usize,
+) -> Result<IMFMediaType> {
     let media = MFCreateMediaType()?;
     media.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255.0 as _)?;
     media.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-    media.SetUINT64(&MF_MT_FRAME_SIZE, ((WIDTH as u64) << 32) | HEIGHT as u64)?;
+    media.SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)?;
     media.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1)?;
     media.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
     media.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as _)?;
@@ -181,7 +189,7 @@ unsafe fn format(output: bool, fps: u32) -> Result<IMFMediaType> {
         media.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as _)?;
     } else {
         media.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-        media.SetUINT32(&MF_MT_DEFAULT_STRIDE, WIDTH as _)?;
+        media.SetUINT32(&MF_MT_DEFAULT_STRIDE, width as _)?;
         media.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0 as _)?;
     }
     Ok(media)
@@ -201,16 +209,21 @@ unsafe fn make_sample(
     alignment: u32,
     fps: u32,
 ) -> Result<IMFSample> {
+    raw_sample(frame, engine.screen_rgba(), WIDTH, alignment, fps)
+}
+unsafe fn raw_sample(
+    frame: usize,
+    rgba: &[u8],
+    width: usize,
+    alignment: u32,
+    fps: u32,
+) -> Result<IMFSample> {
     let sample = MFCreateSample()?;
     let buf = MFCreateAlignedMemoryBuffer(BYTES as u32, alignment)?;
     let mut p = ptr::null_mut();
     buf.Lock(&mut p, None, None)?;
     // The newly allocated MF buffer is exclusively locked for BYTES bytes.
-    video::nv12(
-        engine.screen_rgba(),
-        std::slice::from_raw_parts_mut(p, BYTES),
-        WIDTH,
-    );
+    video::nv12(rgba, std::slice::from_raw_parts_mut(p, BYTES), width);
     buf.Unlock()?;
     buf.SetCurrentLength(BYTES as u32)?;
     sample.AddBuffer(&buf)?;
@@ -402,6 +415,53 @@ unsafe fn probe(args: &[std::ffi::OsString]) -> Result<()> {
         println!("CJGUN Video · Проверка кодировщиков. Для управления панелью откройте CJGUN-Display.exe.");
     }
     let mode = args.get(1).and_then(|v| v.to_str()).unwrap_or("auto");
+    if mode == "--clip-info" && args.len() == 3 {
+        let mut m = crate::movie::Movie::reader(std::path::Path::new(&args[2]), false)?;
+        m.seek_frame(0)?;
+        println!("{}", serde_json::to_string(&m.info)?);
+        return Ok(());
+    }
+    if mode == "--clip-render" && args.len() == 7 {
+        let mut m = crate::movie::Movie::reader(std::path::Path::new(&args[2]), false)?;
+        let edit: crate::clip::Edit = serde_json::from_str(args[4].to_str().ok_or("edit")?)?;
+        let fps: u32 = args[6].to_str().ok_or("fps")?.parse()?;
+        if !edit.valid(m.info.duration) || !matches!(fps, 15 | 30) {
+            return Err("range".into());
+        }
+        let (w, h) = if args[5] == "wide" {
+            (HEIGHT, WIDTH)
+        } else {
+            (WIDTH, HEIGHT)
+        };
+        let output = std::path::Path::new(&args[3]);
+        if output.exists() || output.extension() != Some(std::ffi::OsStr::new("mp4")) {
+            return Err("destination".into());
+        }
+        let writer = MFCreateSinkWriterFromURL(
+            &windows::core::HSTRING::from(output.as_os_str()),
+            None,
+            None,
+        )?;
+        let index = writer.AddStream(&sized_format(true, fps, w, h)?)?;
+        writer.SetInputMediaType(index, &sized_format(false, fps, w, h)?, None)?;
+        writer.BeginWriting()?;
+        let mut pix = tiny_skia::Pixmap::new(w as _, h as _).unwrap();
+        let mut scratch = vec![];
+        let count = (edit.seconds() * fps as f64).ceil() as usize;
+        for n in 0..count {
+            let frame = m.seek_frame(edit.time(n as f64 / fps as f64))?;
+            edit.draw(frame, &mut scratch, &mut pix);
+            for p in pix.data_mut().chunks_exact_mut(4) {
+                p.swap(0, 2)
+            }
+            writer.WriteSample(index, &raw_sample(n, pix.data(), w, 0, fps)?)?;
+            if n % 10 == 0 {
+                println!("{}", n * 100 / count)
+            }
+        }
+        writer.Finalize()?;
+        return Ok(());
+    }
     if mode == "--check-movie" && args.len() == 3 {
         let mut m = crate::movie::Movie::open(std::path::Path::new(&args[2]))?;
         m.frame(0)?;
@@ -732,6 +792,9 @@ struct Animation {
     ink: Vec<(u32, [u8; 4])>,
     movie: Option<crate::movie::Movie>,
     movie_start: f64,
+    clip: Option<crate::clip::Preview>,
+    scaled: Option<tiny_skia::Pixmap>,
+    scratch: Vec<u8>,
     engine: Option<Engine>,
     key: Option<(usize, bool, crate::stream::Background, u64)>,
     sample: Option<crate::stream::Snapshot>,
@@ -753,7 +816,26 @@ impl Animation {
             *backdrop,
             data["_generation"].as_u64().unwrap_or(0),
         );
-        if self.key != Some(key) {
+        let clip = if fresh {
+            data.get("_clip")
+                .map(|v| serde_json::from_value::<crate::clip::Preview>(v.clone()))
+                .transpose()?
+        } else {
+            self.clip.clone()
+        };
+        let reopen = clip.as_ref().map(|c| &c.source) != self.clip.as_ref().map(|c| &c.source);
+        if clip
+            .as_ref()
+            .map(|c| (c.edit.start, c.edit.end, c.edit.speed))
+            != self
+                .clip
+                .as_ref()
+                .map(|c| (c.edit.start, c.edit.end, c.edit.speed))
+        {
+            self.movie_start = seconds;
+        }
+        self.clip = clip;
+        if reopen || self.key != Some(key) {
             let mut ink_scene = *scene;
             let mut movie_path = None;
             let next = if *scene == SCENES.len() {
@@ -776,7 +858,10 @@ impl Animation {
             } else {
                 next.foreground(ink_scene)
             };
-            if *backdrop == Background::Movie {
+            if let Some(c) = &self.clip {
+                movie_path = Some(c.source.clone());
+                self.scaled = tiny_skia::Pixmap::new(next.theme.width as _, next.theme.height as _);
+            } else if *backdrop == Background::Movie {
                 movie_path = Some(
                     crate::settings::directory()
                         .ok_or("profile")?
@@ -785,7 +870,7 @@ impl Animation {
             }
             self.movie = movie_path
                 .as_deref()
-                .map(|p| crate::movie::Movie::open(p))
+                .map(|p| crate::movie::Movie::reader(p, self.clip.is_none()))
                 .transpose()?;
             self.movie_start = seconds;
             self.engine = Some(next);
@@ -804,12 +889,29 @@ impl Animation {
             Background::Contour => e.contour(seconds as f32),
             Background::Aurora => e.aurora(seconds as f32),
             Background::Movie | Background::Bundle => {
-                let (rgb, w, h, stride) = self
-                    .movie
-                    .as_mut()
-                    .ok_or("movie missing")?
-                    .frame(((seconds - self.movie_start) * 10_000_000.) as i64)?;
-                e.movie(rgb, w, h, stride)
+                if let Some(c) = &self.clip {
+                    let t = (seconds - self.movie_start).rem_euclid(c.edit.seconds());
+                    let m = self.movie.as_mut().ok_or("clip")?;
+                    if !c.edit.valid(m.info.duration) {
+                        return Err("range".into());
+                    }
+                    let out = self.scaled.as_mut().ok_or("canvas")?;
+                    c.edit
+                        .draw(m.seek_frame(c.edit.time(t))?, &mut self.scratch, out);
+                    e.movie(
+                        out.data(),
+                        out.width() as usize,
+                        out.height() as usize,
+                        out.width() as i32 * 4,
+                    )
+                } else {
+                    let (rgb, w, h, stride) = self
+                        .movie
+                        .as_mut()
+                        .ok_or("movie missing")?
+                        .frame(((seconds - self.movie_start) * 10_000_000.) as i64)?;
+                    e.movie(rgb, w, h, stride)
+                }
             }
         }
         e.overlay(&self.ink);

@@ -266,3 +266,38 @@ input[type=color]{padding:2px 4px;cursor:pointer}
 .themes .art{mask-image:none;display:flex;align-items:center;justify-content:center}
 .themes .art img{width:100%;height:100%;object-fit:contain}
 #load{background:#11354b;color:#87edff;border-color:#28718b}
+/* Video source, live preview, framing and export share the existing editor. */
+.layerStack{grid-template-rows:auto auto minmax(0,1fr) auto auto}
+.editorTabs,#clipFits,#clipButtons{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.editorTabs button,#clipFits button,#clipButtons button{padding:9px 4px;min-width:0}
+.editorTabs [aria-pressed=true],#clipFits [aria-pressed=true],#clipOpen{border-color:#39bacc;background:#103046;color:#69ecff}
+.clipping .layerStack{grid-template-rows:auto minmax(0,1fr)}
+.clipping .inspector{grid-template-rows:minmax(0,1fr) auto}
+.clipping .layerStack>:not(#clipSource,.editorTabs),.clipping .inspector>:not(#clipControls,#clipActions){display:none}
+#clipSource,#clipControls{overflow:auto;scrollbar-width:thin;padding:2px 3px 4px 1px;min-width:0}
+#clipSource p,#clipControls p,#clipMessage{font:13px/1.45 'Segoe UI',sans-serif;color:var(--muted);margin:10px 0}
+#clipSource button,#clipCancel,#clipProgress{width:100%;margin-bottom:8px}
+#clipMeta{height:auto;display:flex;flex-direction:column;gap:14px;margin-top:8px}
+#clipFile{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#clipMeta small{display:block;color:var(--cyan);font-size:12px}
+#clipMeta small.invalid{color:var(--orange)}
+#clipMeta h2{border-top:1px solid var(--line);padding-top:15px}
+#clipMeta .fields{padding:0 0 3px;overflow:visible}
+#clipFields{padding:0;margin:16px 0 0;min-width:0;border:none}
+#clipFields:disabled{opacity:.62}
+#clipFields label{margin:18px 0}
+#clipFields .dimControl{grid-template-columns:1fr auto;gap:12px}
+#clipFields input{grid-row:2;grid-column:1/-1}
+#clipActions{border-top:1px solid var(--line)}
+#clipMessage{color:#abd5ee}
+[data-clip=apply]{grid-column:1/-1}
+#clipProgress{accent-color:var(--cyan)}
+.panning #bezel{cursor:grab;touch-action:none}
+.panning #bezel:active{cursor:grabbing}
+@media(max-width:1030px),(max-height:680px){
+ #clipSource p,#clipControls p,#clipMessage{font-size:12px;margin:6px 0}
+ #clipFields label{margin:10px 0}
+ #clipFields{margin-top:8px}
+ .editorTabs button,#clipButtons button,#clipFits button{font-size:12px;padding:7px 2px}
+ #clipMeta{gap:9px}
+}
