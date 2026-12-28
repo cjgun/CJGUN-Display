@@ -5,6 +5,7 @@
 #![cfg_attr(any(not(windows), feature = "video-probe"), allow(dead_code))]
 #[cfg(windows)]
 mod codec;
+mod compact;
 mod data;
 #[cfg(windows)]
 mod desktop;
@@ -13,6 +14,8 @@ mod host;
 #[cfg(all(windows, feature = "video-probe"))]
 mod media;
 mod metrics;
+#[cfg(all(windows, feature = "video-probe"))]
+mod movie;
 #[cfg(windows)]
 mod nvml;
 #[cfg(windows)]
@@ -20,6 +23,8 @@ mod output;
 mod panel;
 mod recovery;
 mod render;
+#[cfg(windows)]
+mod sensors;
 mod settings;
 #[cfg(windows)]
 mod shell;

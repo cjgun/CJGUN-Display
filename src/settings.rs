@@ -13,6 +13,7 @@ pub struct Settings {
     pub brightness: u8,
     pub interval: u64,
     pub flip: bool,
+    pub compact: bool,
     pub black: bool,
     pub landscape: bool,
     pub slots: metrics::Slots,
@@ -26,6 +27,7 @@ impl Default for Settings {
             interval: 1000,
             flip: false,
             black: false,
+            compact: false,
             landscape: false,
             slots: metrics::defaults(),
         }
@@ -76,6 +78,9 @@ impl Settings {
         if !s.video.valid() {
             s.video = Default::default();
         }
+        if s.scene == SCENES.len() && s.compact {
+            s.compact = false;
+        }
         if s.scene > SCENES.len() {
             s.scene = 2
         }
@@ -108,6 +113,7 @@ fn profile_round_trip() {
     s.brightness = 66;
     s.flip = true;
     s.black = true;
+    s.video.background = crate::stream::Background::Aurora;
     s.landscape = true;
     write(&dir, "settings.json", &serde_json::to_vec(&s).unwrap()).unwrap();
     assert_eq!(Settings::load(&dir), s);
@@ -121,4 +127,56 @@ fn profile_round_trip() {
     write(&dir, "settings.json", b"{").unwrap();
     assert_eq!(Settings::load(&dir).slots, s.slots);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+pub fn choose_movie() -> Result<bool, String> {
+    use std::{io::Read, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let mut name = vec![0u16; 32768];
+    let filter: Vec<_> = "MP4 (480x1920, 1920x480)\0*.mp4\0\0"
+        .encode_utf16()
+        .collect();
+    let mut dlg: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    dlg.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    dlg.lpstrFile = name.as_mut_ptr();
+    dlg.nMaxFile = name.len() as u32;
+    dlg.lpstrFilter = filter.as_ptr();
+    dlg.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER;
+    if unsafe { GetOpenFileNameW(&mut dlg) } == 0 {
+        return Ok(false);
+    }
+    let end = name.iter().position(|&n| n == 0).unwrap_or(name.len());
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&name[..end]));
+    let mut src = fs::File::open(&path).map_err(|_| "Не удалось открыть MP4")?;
+    let mut head = [0; 12];
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("mp4"))
+        || src.read_exact(&mut head).is_err()
+        || &head[4..8] != b"ftyp"
+    {
+        return Err("Нужен файл MP4".into());
+    }
+    const LIMIT: u64 = 128 * 1024 * 1024;
+    if src.metadata().map_err(|_| "Ошибка MP4")?.len() > LIMIT {
+        return Err("MP4 больше 128 МиБ".into());
+    }
+    let dir = directory().ok_or("Нет папки настроек")?;
+    let copy = || -> io::Result<()> {
+        use std::io::Seek;
+        src.rewind()?;
+        fs::create_dir_all(&dir)?;
+        let temp = dir.join(format!("movie-{}.tmp", std::process::id()));
+        let mut dst = fs::File::create(&temp)?;
+        let n = std::io::copy(&mut src.take(LIMIT + 1), &mut dst)?;
+        drop(dst);
+        if n > LIMIT {
+            let _ = fs::remove_file(temp);
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        fs::rename(temp, dir.join("background.mp4"))
+    };
+    copy().map_err(|_| "Не удалось сохранить MP4")?;
+    Ok(true)
 }

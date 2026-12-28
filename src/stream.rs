@@ -14,12 +14,14 @@ pub enum OutputMode {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
+    pub background: Background,
     pub mode: OutputMode,
     pub fps: u32,
 }
 impl Default for Options {
     fn default() -> Self {
         Self {
+            background: Background::default(),
             mode: OutputMode::Still,
             fps: 30,
         }
@@ -31,6 +33,15 @@ impl Options {
     }
 }
 
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    #[default]
+    Theme,
+    Aurora,
+    Movie,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Ready {
     pub name: String,
@@ -38,7 +49,7 @@ pub struct Ready {
 }
 
 #[cfg(all(windows, feature = "video-probe"))]
-pub type Snapshot = (usize, bool, bool, u64, serde_json::Value, bool);
+pub type Snapshot = (usize, bool, bool, u64, serde_json::Value, bool, Background);
 pub fn read_message(reader: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut size = [0; 4];
     reader.read_exact(&mut size)?;

@@ -94,6 +94,7 @@ fn panel_test() {
     use std::time::{Duration, Instant};
     assert_eq!(std::env::var("DISPLAY_PANEL_TEST").as_deref(), Ok("8.8"));
     let cfg = settings::Settings::load(&settings::directory().unwrap());
+    assert!(!cfg.compact);
     assert_eq!(cfg.scene, 1);
     let mut enc = Encoder::start(false, 15).unwrap();
     let mut readings = data::System::default();
@@ -108,6 +109,7 @@ fn panel_test() {
             cfg.interval,
             d,
             cfg.black,
+            cfg.video.background,
         ))
         .unwrap()
     };

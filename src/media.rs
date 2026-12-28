@@ -514,6 +514,8 @@ unsafe fn encode_live(mft: IMFTransform, hw: bool, ready: crate::stream::Ready) 
     mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
     mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
     write_message(&mut tx, &serde_json::to_vec(&ready)?)?;
+    let mut ink = Vec::new();
+    let mut movie = None;
     let mut engine = None;
     let mut last = None;
     let mut sample = None;
@@ -532,18 +534,39 @@ unsafe fn encode_live(mft: IMFTransform, hw: bool, ready: crate::stream::Ready) 
             sample = Some(serde_json::from_slice::<Snapshot>(&msg)?);
             since = Instant::now();
         }
-        let (scene, wide, flip, ms, data, black) = sample.as_ref().ok_or("no initial sample")?;
+        let (scene, wide, flip, ms, data, black, backdrop) =
+            sample.as_ref().ok_or("no initial sample")?;
         if last != Some((*scene, *wide)) {
             let next = if *scene == SCENES.len() {
                 Engine::new(&crate::settings::imported().ok_or("theme missing")?)?
             } else {
                 Engine::new(crate::builtin(*scene, *wide).ok_or("unknown scene")?)?
             };
+            if *backdrop != crate::stream::Background::Theme {
+                ink = next.foreground(*scene);
+            }
             engine = Some(next);
             last = Some((*scene, *wide));
         }
         let e = engine.as_mut().unwrap();
-        e.background(*scene, *black)?;
+        if *backdrop == crate::stream::Background::Theme {
+            e.background(*scene, *black)?;
+        }
+        match backdrop {
+            crate::stream::Background::Theme => {}
+            crate::stream::Background::Aurora => e.aurora(frame as f32 / ready.fps as f32),
+            crate::stream::Background::Movie => {
+                if movie.is_none() {
+                    movie = Some(crate::movie::Movie::open()?);
+                }
+                let (rgb, w, h, stride) = movie
+                    .as_mut()
+                    .unwrap()
+                    .frame(frame as i64 * 10_000_000 / ready.fps as i64)?;
+                e.movie(rgb, w, h, stride);
+            }
+        }
+        e.overlay(&ink);
         let phase = (since.elapsed().as_secs_f32() * 1000. / (*ms).clamp(100, 500) as f32).min(1.);
         if e.paint_sample(data, fresh, phase) || fresh {
             e.prepare(*flip);

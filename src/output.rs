@@ -11,6 +11,8 @@ use std::sync::{
 use std::time::Instant;
 
 pub struct Transfer {
+    pub compact: bool,
+    pub small: Option<Arc<crate::compact::Frame>>,
     pub open: bool,
     pub resume: bool,
     pub once: bool,
@@ -33,6 +35,7 @@ pub type Reply = Result<(bool, u128, bool, Status), String>;
 
 #[derive(Default)]
 struct Session {
+    serial: Option<crate::compact::Serial>,
     device: Option<Panel>,
     encoder: Option<Encoder>,
     previous: Option<Arc<Vec<u8>>>,
@@ -93,6 +96,30 @@ impl Session {
         Ok((packet, init))
     }
     fn send(&mut self, job: &Transfer, identity: &mut Option<std::ffi::OsString>) -> Reply {
+        if job.compact {
+            if job.close {
+                return Ok((false, 0, true, Status::default()));
+            }
+            if job.open {
+                if !job.resume {
+                    *identity = None
+                }
+                if panel::vendor_running() {
+                    return Err("Закройте UsbMonitor".into());
+                }
+                self.serial = Some(crate::compact::Serial::open(identity)?);
+            }
+            let at = Instant::now();
+            let n = self
+                .serial
+                .as_mut()
+                .ok_or("COM-порт закрыт")?
+                .send(job.brightness, job.small.clone())?;
+            if n > 0 {
+                self.status.bytes = n
+            }
+            return Ok((n > 0, at.elapsed().as_millis(), false, self.status.clone()));
+        }
         if job.close {
             let was_video = self.encoder.is_some();
             self.end()?;

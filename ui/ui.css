@@ -136,3 +136,12 @@ h2,h3,.actions button,.themes button{font-size:13px}.hardware,.memory span,.them
 #black{background:#090c10;color:#cfdae5;border:1px solid #415366;border-radius:6px;padding:4px 8px;font-size:12px}
 #black[aria-pressed=true]{color:var(--orange);border-color:var(--orange);background:black}
 #black:hover:enabled{border-color:white}
+.choice{margin:12px 0;justify-content:space-between;color:#c3d6e8}
+.choice select{max-width:70%}
+#backdrop{margin-left:auto}
+#movieHint,#smallHint{font-size:13px;color:var(--muted);line-height:1.45;margin:8px 0 12px}
+#screen.smallPanel #bezel{width:min(calc(100cqw - 24px),calc((100cqh - 22px)*1.5));aspect-ratio:3/2}
+#screen.vertical.smallPanel #bezel{width:min(calc(100cqw - 24px),calc((100cqh - 22px)/1.5));aspect-ratio:2/3}
+.smallPanel #frame{width:100%;height:100%;transform:translate(-50%,-50%)}
+#frame.inverted,#bigFrame.inverted{rotate:180deg}
+#frame.inverted{transform:translate(50%,50%)}

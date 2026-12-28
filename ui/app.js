@@ -108,7 +108,7 @@ function dashboard(s){
  put('spanTime',trail.length+' / 60');
  graph();
 }
-const filterNames=['Все','CPU','GPU','Память','Сеть','Диски','Система'];
+const filterNames=['Все','CPU','GPU','Память','Сеть','Диски','Плата','Система'];
 filterNames.forEach(group=>{
  const b=document.createElement('button');text(b,group);$('filter').append(b);
  b.onclick=()=>{activeFilter=group;rows(true)};
@@ -130,7 +130,7 @@ function rows(reset=false){
     row.onclick=()=>{draft[slot]=id;slot=(slot+1)%8;drawSlots()};
     box.append(row);
   }
-  if(!entries.length)box.textContent='Датчики не найдены';
+  if(!entries.length)box.textContent=activeFilter==='Плата'&&!q?'Для температур, напряжений и оборотов запустите LibreHardwareMonitor с поддержкой WMI. Показания зависят от платы.':'Датчики не найдены';
  }
  put('total',entries.filter(([,m])=>m.value!=null).length+' / '+entries.length);
  entries.forEach(([,m],i)=>{const b=$('metrics').children[i];text(b.lastChild,m.formatted);b.classList.toggle('missing',m.value==null)});
@@ -154,10 +154,22 @@ const videoOptions=s=>s.video||{mode:'still',fps:30};
 const sendOptions=options=>post('video',{options:{...videoOptions(view),...options}});
 all('[data-output]').forEach(b=>b.onclick=()=>sendOptions({mode:b.dataset.output}));
 all('[data-fps]').forEach(b=>b.onclick=()=>sendOptions({fps:Number(b.dataset.fps)}));
+$('model').onchange=e=>post('compact',{enabled:e.target.value==='small'});
+$('pickMovie').onclick=()=>post('chooseMovie');
+$('backdrop').onchange=e=>sendOptions({background:e.target.value,mode:videoOptions(view).mode==='still'?'auto':videoOptions(view).mode});
 $('transport').onclick=()=>selectTab('info');
 $('showPanel').onclick=()=>selectTab('screen');
 function info(s){
  const v=videoOptions(s),stream=s.stream||{},locked=!!(s.pending||s.live);
+ $('model').value=s.compact?'small':'large';
+ $('model').disabled=locked||s.scene>=4;
+ $('model').title=s.scene>=4?'Для смены панели выберите встроенную тему':'Модель панели';
+ $('smallHint').hidden=!s.compact;
+ $('videoControls').hidden=!!s.compact;
+ $('pickMovie').disabled=$('backdrop').disabled=locked;
+ $('backdrop').value=v.background||'theme';
+ $('movieOption').disabled=!s.hasMovie;
+ put('movieHint',v.mode==='still'?'Движение доступно при выводе H.264. Выбор фона включит видео.':v.background==='movie'?'MP4 воспроизводится по кругу без звука. В окне виден статичный кадр темы.':v.background==='aurora'?'Анимация видна на панели. В окне остаётся статичный фон.':'MP4 без звука, до 128 МиБ. Размер 480 × 1920 или 1920 × 480.');
  all('[data-output]').forEach(b=>{
    b.disabled=locked;b.setAttribute('aria-pressed',String(b.dataset.output===v.mode));
  });
@@ -168,9 +180,9 @@ function info(s){
  put('policy',locked?'Для изменения режима остановите вывод.':'Опрос датчиков настраивается отдельно.');
  put('actualRate',s.live&&!s.waiting&&s.actual?fmt(s.actual,' кадр/с',1):'-');
  put('usbTime',fmt(s.transfer,' мс'));
- list('details',[['Интерфейс','WinUSB · 1CBE / 0088'],['Найдено панелей',s.count??'-'],['Яркость',s.brightness+'%'],['Поворот',((s.w>s.h?90:0)+(s.flip?180:0))+'°'],['Разрешение USB','480 × 1920']]);
- list('cost',[['Формат',s.format],['Кодировщик',stream.encoder||'-'],['Частота потока',stream.fps?stream.fps+' кадр/с':'-'],['Очередь панели',stream.fps?stream.depth:'-'],['Подтверждено кадров',s.sent],['Размер кадра',fmt(s.bytes/1024,' КиБ',1)],['Опрос датчиков',fmt(s.sampleUs/1000,' мс',2)],['Интервал опроса',s.ms+' мс'],['Подготовка кадра',fmt((stream.fps?stream.encode_us:s.us)/1000,' мс',2)]]);
- put('diagnosis',stream.fallback||'Частота рассчитана по ответам USB. Время отрисовки на самой панели не измеряется.');
+ list('details',[['Интерфейс',s.compact?'COM · 1A86 / 5722':'WinUSB · 1CBE / 0088'],['Найдено панелей',s.count??'-'],['Яркость',s.brightness+'%'],['Поворот',((s.w>s.h?90:0)+(s.flip?180:0))+'°'],['Разрешение USB',s.compact?s.w+' × '+s.h:'480 × 1920']]);
+ list('cost',[['Формат',s.format],['Кодировщик',stream.encoder||'-'],['Частота потока',stream.fps?stream.fps+' кадр/с':'-'],['Очередь панели',stream.fps?stream.depth:'-'],[s.compact?'Записано кадров':'Подтверждено кадров',s.sent],['Размер кадра',fmt(s.bytes/1024,' КиБ',1)],['Опрос датчиков',fmt(s.sampleUs/1000,' мс',2)],['Интервал опроса',s.ms+' мс'],['Подготовка кадра',fmt((stream.fps?stream.encode_us:s.us)/1000,' мс',2)]]);
+ put('diagnosis',s.compact?'Поддерживается USB35INCHIPSV2. Проверяйте изображение на экране.':stream.fallback||'Частота рассчитана по ответам USB. Время отрисовки на самой панели не измеряется.');
 }
 function selectTab(name){
  if(name===tab)return;
@@ -191,7 +203,7 @@ function update(s){
  }
  const d=s.data,live=s.live;
  const opts=videoOptions(s);
- put('transport',s.stream?.fps?'H.264 · '+fmt(s.actual||s.stream.fps,' кадр/с',1):s.stream?.fallback?'Кадры':opts.mode==='still'?'Кадры':'H.264 · '+opts.fps);
+ put('transport',s.compact?'RGB565':s.stream?.fps?'H.264 · '+fmt(s.actual||s.stream.fps,' кадр/с',1):s.stream?.fallback?'Кадры':opts.mode==='still'?'Кадры':'H.264 · '+opts.fps);
  $('transport').classList.toggle('motion',!!s.stream?.fps);
  if(prevSample!==(s.sample??s.seq)){
   prevSample=s.sample??s.seq;
@@ -210,6 +222,10 @@ function update(s){
  $('startup').checked=!!s.startup;
  put('mode',s.waiting?'Переподключение USB':live?'Вывод на панель':s.pending?'Обмен с USB':s.vendor?'Запущена TURZX':s.count===1?'Панель найдена':'Предпросмотр');
  $('led').classList.toggle('on',!s.waiting&&(live||s.count===1&&!s.vendor));
+ put('modelName',s.compact?'TURZX 3,5″':'TURZX 8,8″');
+ $('screen').classList.toggle('smallPanel',!!s.compact);
+ $('frame').classList.toggle('inverted',!!s.compact&&!!s.flip);
+ $('bigFrame').classList.toggle('inverted',!!s.compact&&!!s.flip);
  put('dim',s.w+' × '+s.h);
  put('themeName',s.name);
  const landscape=s.w>s.h;
@@ -217,10 +233,10 @@ function update(s){
  $('orientation').disabled=s.scene>=4||s.pending;
  $('orientation').title=s.scene>=4?'У файла темы одна компоновка':'Ориентация для всех встроенных тем';
  $('flip').disabled=s.pending;
- $('black').disabled=s.pending||s.scene>=4;
+ $('black').disabled=s.pending||s.scene>=4||!!(s.stream?.fps&&opts.background&&opts.background!=='theme');
  $('black').title=s.scene>=4?'Только для встроенных тем':'Переключить между фоном темы и чистым чёрным';
  $('black').setAttribute('aria-pressed',String(s.scene<4&&!!s.black));
- $('large').classList.toggle('landscape',landscape);
+ $('large').classList.toggle('landscape',landscape&&!s.compact);
  put('angle',((landscape?90:0)+(s.flip?180:0))+'°');
  if(s.scene<4)all('.themes button:not([data-id="3"]) small').forEach(el=>text(el,s.w+' × '+s.h));
  $('rate').value=String(s.ms);
@@ -234,7 +250,7 @@ function update(s){
  const unavailable=s.vendor||s.count!==1||s.pending;
  $('once').disabled=live||unavailable||sending;
  $('start').disabled=!live&&(unavailable||sending);
- $('load').disabled=live||s.pending;
+ $('load').disabled=live||s.pending||!!s.compact;
  $('apply').disabled=live||s.pending||pendingLayout;
  put('hint',live?'Остановите вывод для настройки':'Сохраняет выбор и открывает предпросмотр');
  put('note',s.note||s.stream?.fallback||(s.waiting?'Ожидание панели':'')||(s.pending?'Ожидание ответа панели':live&&s.busy&&opts.mode!=='still'&&!s.stream?.fps?'Проверка кодировщика':live?'Кадры отправляются по USB':s.vendor?'Закройте TURZX и обновите подключение':
@@ -279,7 +295,7 @@ $('file').onchange=()=>{
 function ask(cmd){
  const modal=$('confirm');modal.returnValue='';
  $('question').textContent=cmd==='once'?'Отправить один кадр?':'Включить вывод по USB?';
- $('explain').textContent='Тема «'+view.name+'», яркость '+view.brightness+'%, поворот '+$('angle').textContent+'. Изображение на панели изменится. '+(cmd==='once'?'После ответа USB освободится.':'Для завершения нажмите «Остановить».');
+ $('explain').textContent=(view.compact?'3,5″ Rev A · COM. ':'')+'Тема «'+view.name+'», яркость '+view.brightness+'%, поворот '+$('angle').textContent+'. Изображение на панели изменится. '+(cmd==='once'?'После ответа USB освободится.':'Для завершения нажмите «Остановить».');
  if(cmd==='start'&&videoOptions(view).mode!=='still'){
    $('explain').textContent+=' Видео H.264 до '+videoOptions(view).fps+' кадр/с. При сбое Display вернётся к передаче кадров.';
  }

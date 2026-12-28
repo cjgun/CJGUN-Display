@@ -35,6 +35,10 @@ enum Cmd {
         file: String,
     },
     Scan,
+    Compact {
+        enabled: bool,
+    },
+    ChooseMovie,
     Inspect {
         enabled: bool,
     },
@@ -97,6 +101,7 @@ fn worker(
         mut video,
         mut slots,
         mut flip,
+        mut compact,
         mut black,
         mut landscape,
         mut interval,
@@ -115,7 +120,7 @@ fn worker(
     let mut inspect = false;
     let mut recovery = Recovery::default();
     let mut resume = false;
-    let (mut vendor, mut count) = (panel::vendor_running(), panel::count().ok());
+    let (mut vendor, mut count) = (panel::vendor_running(), count_models(compact));
     let (mut mode, mut busy, mut opening) = (Mode::Idle, false, false);
     let (mut pending_frame, mut tune) = (false, false);
     let mut sequence = 0u64;
@@ -135,6 +140,10 @@ fn worker(
     let mut rate_count = 0u32;
     let mut rate = 0.0;
     let mut quitting = false;
+    let mut mini = None;
+    let mut small = None;
+    let mut mini_key = None;
+    let mut has_movie = settings::directory().is_some_and(|p| p.join("background.mp4").is_file());
 
     loop {
         let mut force = false;
@@ -219,7 +228,12 @@ fn worker(
                                 }
                                 if mode == Mode::Once {
                                     mode = Mode::Idle;
-                                    note = "Панель подтвердила приём кадра".into()
+                                    note = if compact {
+                                        "Кадр записан в COM-порт"
+                                    } else {
+                                        "Панель подтвердила приём кадра"
+                                    }
+                                    .into()
                                 } else if mode == Mode::Stopping && closed {
                                     mode = Mode::Idle;
                                     note = "USB освобождён".into()
@@ -232,7 +246,7 @@ fn worker(
                                 tune = false;
                                 vendor = panel::vendor_running();
                                 note = e;
-                                count = panel::count().ok()
+                                count = count_models(compact)
                             }
                         }
                     }
@@ -244,7 +258,38 @@ fn worker(
                         black = enabled;
                         force = dirty;
                     }
-                    Cmd::Video { options } if mode == Mode::Idle && options.valid() => {
+                    Cmd::Compact { enabled } if mode == Mode::Idle && !busy => {
+                        if enabled && current == SCENES.len() {
+                            note = "Сначала выберите встроенную тему".into();
+                        } else {
+                            compact = enabled;
+                            force = true;
+                            dirty = true;
+                            status = output::Status::default();
+                            count = count_models(compact);
+                            if !compact {
+                                mini = None;
+                                small = None;
+                                mini_key = None;
+                            }
+                        }
+                    }
+                    Cmd::ChooseMovie if mode == Mode::Idle && !compact => {
+                        match settings::choose_movie() {
+                            Ok(true) => {
+                                has_movie = true;
+                                video.background = crate::stream::Background::Movie;
+                                if video.mode == OutputMode::Still {
+                                    video.mode = OutputMode::Auto;
+                                }
+                                dirty = true;
+                                note = "MP4 выбран. Фон движется при выводе H.264.".into();
+                            }
+                            Err(e) => note = e,
+                            _ => {}
+                        }
+                    }
+                    Cmd::Video { options } if mode == Mode::Idle && !compact && options.valid() => {
                         dirty = video != options;
                         video = options;
                         status = output::Status::default();
@@ -276,7 +321,7 @@ fn worker(
                     }
                     Cmd::Scan => {
                         vendor = panel::vendor_running();
-                        count = panel::count().ok();
+                        count = count_models(compact);
                     }
                     Cmd::Scene { id } if mode != Mode::Once => {
                         if let Some(b) = crate::builtin(id, landscape) {
@@ -292,7 +337,7 @@ fn worker(
                             imported = Some((current, Engine::new(b)));
                         }
                     }
-                    Cmd::Import { file } if mode == Mode::Idle => {
+                    Cmd::Import { file } if !compact && mode == Mode::Idle => {
                         let parsed = STANDARD
                             .decode(file)
                             .map_err(|_| "Файл повреждён".to_owned())
@@ -331,7 +376,7 @@ fn worker(
                     }
                     Cmd::Once | Cmd::Start if mode == Mode::Idle && !busy => {
                         vendor = panel::vendor_running();
-                        count = panel::count().ok();
+                        count = count_models(compact);
                         if vendor {
                             note = "Сначала закройте TURZX".into()
                         } else if count != Some(1) {
@@ -380,6 +425,7 @@ fn worker(
                 landscape,
                 slots: slots.clone(),
                 flip,
+                compact,
                 black,
                 interval,
                 brightness,
@@ -411,13 +457,14 @@ fn worker(
                     .iter()
                     .any(|w| w.sensor.starts_with(prefix))
             };
-            let dashboard = current == 3 || wants("SLOT_") || wants("CAP_");
+            let dashboard = compact || current == 3 || wants("SLOT_") || wants("CAP_");
             let needs = |prefix: &str| {
                 wants(prefix) || (dashboard && slots.iter().any(|s| s.starts_with(prefix)))
             };
             let detail = inspect || dashboard || current == 4;
             let network = visible || needs("NET") || needs("DOWN") || needs("UPSPEED");
             let host = visible || network || detail || needs("CPU") || needs("RAM");
+            system.extended = inspect || needs("AMD") || needs("INTEL") || needs("HW_");
             latest = system.capture(
                 visible || needs("GPU"),
                 host,
@@ -430,7 +477,7 @@ fn worker(
             if detail {
                 metrics::attach(&mut latest, &slots)
             }
-            if mode == Mode::Live && video.mode != OutputMode::Still {
+            if !compact && mode == Mode::Live && video.mode != OutputMode::Still {
                 source = Arc::new(
                     serde_json::to_vec(&(
                         current,
@@ -439,6 +486,7 @@ fn worker(
                         interval,
                         &latest,
                         black,
+                        video.background,
                     ))
                     .unwrap(),
                 );
@@ -446,7 +494,27 @@ fn worker(
             sample += 1;
             sample_us = at.elapsed().as_micros();
             let start = Instant::now();
-            if (!inspect || mode != Mode::Idle || force) && (engine.update(&latest) || force) {
+            if compact {
+                if mini_key != Some((current, landscape, black)) {
+                    mini = Some(crate::compact::layout(current, landscape, black));
+                    mini_key = Some((current, landscape, black));
+                }
+                let e = mini.as_mut().unwrap();
+                if e.update(&latest) || force {
+                    small = Some(Arc::new(crate::compact::Frame::new(
+                        landscape,
+                        flip,
+                        e.screen_rgba(),
+                    )));
+                    shared.lock().unwrap().frame = Arc::new(e.png());
+                    sequence += 1;
+                    if mode == Mode::Live || opening {
+                        pending_frame = true;
+                    }
+                }
+                encode_us = start.elapsed().as_micros();
+            } else if (!inspect || mode != Mode::Idle || force) && (engine.update(&latest) || force)
+            {
                 engine.prepare(flip);
                 match engine.packet(&mut prefer_jpeg) {
                     Ok(frame) => {
@@ -489,12 +557,21 @@ fn worker(
         }
         if !busy && (pending_frame || tune || mode == Mode::Stopping) {
             let job = output::Transfer {
+                compact,
+                small: if pending_frame && compact {
+                    small.clone()
+                } else {
+                    None
+                },
                 open: opening,
                 resume,
                 once: mode == Mode::Once,
                 close: mode == Mode::Stopping,
                 brightness: tune.then_some(brightness),
-                video: if mode == Mode::Live && (status.fps > 0 || status.fallback.is_empty()) {
+                video: if !compact
+                    && mode == Mode::Live
+                    && (status.fps > 0 || status.fallback.is_empty())
+                {
                     video
                 } else {
                     Options::default()
@@ -515,17 +592,25 @@ fn worker(
             continue;
         }
         let size = shared.lock().unwrap().frame.len();
-        let state = json!({"black":black,"video":video,"stream":status,"actual":rate,"name":engine.theme.name,"w":engine.theme.width,"h":engine.theme.height,
+        let shown = mini.as_ref().unwrap_or(&engine);
+        let state = json!({"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
             "seq":sequence,"scene":current,"ms":interval,"brightness":brightness,"flip":flip,
             "count":count,"vendor":vendor,"live":matches!(mode,Mode::Live|Mode::Waiting),"waiting":mode==Mode::Waiting || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
             "pending":mode==Mode::Once||mode==Mode::Stopping,"busy":busy,"sample":sample,"sampleUs":sample_us,
-            "slots":slots,"bytes":if status.fps>0{status.bytes}else{size},"format":if status.fps>0{"H.264"}else if prefer_jpeg{"JPEG"}else{"PNG"},"us":encode_us,
+            "slots":slots,"bytes":if status.fps>0||compact{status.bytes}else{size},"format":if compact{"RGB565"}else if status.fps>0{"H.264"}else if prefer_jpeg{"JPEG"}else{"PNG"},"us":encode_us,
             "transfer":transfer_ms,"data":latest});
         let bytes = serde_json::to_vec(&state).unwrap();
         shared.lock().unwrap().state = bytes;
         if events.send_event(Notify::Update).is_err() {
             break;
         }
+    }
+}
+fn count_models(compact: bool) -> Option<usize> {
+    if compact {
+        crate::sensors::ports().ok().map(|p| p.len())
+    } else {
+        panel::count().ok()
     }
 }
 fn open(

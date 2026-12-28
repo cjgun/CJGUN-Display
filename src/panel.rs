@@ -244,6 +244,7 @@ pub fn vendor_running() -> bool {
                 .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
             if name.eq_ignore_ascii_case("TURZX.exe")
+                || name.eq_ignore_ascii_case("UsbMonitor.exe")
                 || name.eq_ignore_ascii_case("UsbMonitorL.exe")
             {
                 found = true;

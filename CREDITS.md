@@ -22,3 +22,15 @@ https://discuz.turzx.com/d/4162-turzx-updatevideo-protocol
 - WebView2Loader.dll версии 1.0.2592.51 взят из webview2-com-sys 0.33.0 x64 и побайтово сверен с официальным NuGet Microsoft.Web.WebView2 этой версии. В notices находятся файлы LICENSE и NOTICE из NuGet, лицензия Rust-обёртки и тексты уведомлений библиотек. Для трёх webview2-com* без файла в архиве crate добавлен общий MIT из репозитория обёртки.
 - This software is based in part on the work of the Independent JPEG Group. Отдельная выдержка лицензии IJG собрана из src/fdct.rs зависимости jpeg-encoder.
 - В notices/inventory.txt указан граф зависимостей Rust для Windows GNU, включая сборочные. Это машинная опись. Проверка исходников, полноты уведомлений, чужих прав, лицензий инструментов сборки и условий публикации остаётся отдельной задачей.
+
+## Добавления alpha.7
+
+Формат посылок Rev A и проверочные значения сверялись с открытым описанием протокола Bezel, основанным на документации и поведении turing-smart-screen-python. До публикации проверить происхождение протокола отдельно от реализации 8,8″.
+
+https://github.com/slipalison/bezel/blob/main/docs/reverse-engineering/protocol-turing-rev-a.md
+
+Декодирование MP4 выполняет системный Media Foundation Source Reader. Штатные темы и видео производителя в комплект не входят. «Сияние» рассчитывается в Rust. Дополнительные показания платы считываются у запущенного локального WMI-поставщика LibreHardwareMonitor, его двоичные файлы и драйверы в комплект не включены.
+
+https://learn.microsoft.com/en-us/windows/win32/medfound/mf-source-reader-enable-video-processing
+
+https://github.com/LibreHardwareMonitor/LibreHardwareMonitor

@@ -64,6 +64,8 @@ pub struct System {
     gpu: Option<crate::nvml::Gpu>,
     tried: bool,
     storage: Option<SlowSample>,
+    pub extended: bool,
+    extra: Option<SlowSample>,
     bus: Option<SlowSample>,
 }
 #[cfg(windows)]
@@ -130,6 +132,18 @@ impl System {
                     d["gpu"]["more"]["pcietx"] = rates[0].clone();
                     d["gpu"]["more"]["pcierx"] = rates[1].clone();
                 }
+            }
+        }
+        if self.extended || (need_gpu && self.gpu.is_none()) {
+            let extra = self
+                .extra
+                .get_or_insert_with(|| SlowSample::new(crate::sensors::worker))
+                .get(2);
+            if self.gpu.is_none() && need_gpu {
+                d["gpu"] = extra["gpu"].clone();
+            }
+            if detail {
+                d["extra"] = extra["list"].clone();
             }
         }
         d

@@ -64,7 +64,10 @@ fn arc(dst: &mut Pixmap, x: f32, y: f32, r: f32, th: f32, c: Rgb, start: f32, en
 impl Engine {
     pub fn new(bytes: &[u8]) -> Result<Self> {
         let (theme, bg) = crate::theme::load(bytes)?;
-        Ok(Self {
+        Ok(Self::from_parts(theme, bg))
+    }
+    pub fn from_parts(theme: Theme, bg: Pixmap) -> Self {
+        Self {
             theme,
             buf: bg.clone(),
             bg,
@@ -80,7 +83,7 @@ impl Engine {
             cache: HashMap::new(),
             last: vec![],
             levels: HashMap::new(),
-        })
+        }
     }
     // Change only the base layer of our built-in designs, once per switch.
     // Keep history, sensor readings, text and accent colours intact.
@@ -113,6 +116,73 @@ impl Engine {
         self.black = black;
         self.last.clear();
         Ok(())
+    }
+    // Cache printed captions and decoration once. The rest of the theme
+    // remains transparent to the moving layer.
+    #[cfg(any(feature = "video-probe", test))]
+    pub fn foreground(&self, scene: usize) -> Vec<(u32, [u8; 4])> {
+        if scene >= crate::SCENES.len() {
+            return vec![];
+        }
+        self.bg
+            .data()
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, p)| p[..3].iter().any(|&v| v > 37))
+            .map(|(i, p)| (i as u32, *<&[u8; 4]>::try_from(p).unwrap()))
+            .collect()
+    }
+    #[cfg(any(feature = "video-probe", test))]
+    pub fn overlay(&mut self, ink: &[(u32, [u8; 4])]) {
+        let dst = self.bg.data_mut();
+        for &(i, pixel) in ink {
+            let at = i as usize * 4;
+            dst[at..at + 4].copy_from_slice(&pixel);
+        }
+    }
+    // Hold a dimmed background under the text. Reuse the theme pixmap.
+    #[cfg(any(feature = "video-probe", test))]
+    pub fn movie(&mut self, data: &[u8], w: usize, h: usize, stride: i32) {
+        let (dw, dh) = (self.bg.width() as usize, self.bg.height() as usize);
+        let turn = (dw > dh) != (w > h);
+        let (vw, vh) = if turn { (h, w) } else { (w, h) };
+        let rows = stride.unsigned_abs() as usize;
+        for (y, line) in self.bg.data_mut().chunks_exact_mut(dw * 4).enumerate() {
+            let v = y * vh / dh;
+            for (x, p) in line.chunks_exact_mut(4).enumerate() {
+                let u = x * vw / dw;
+                let (sx, sy) = if turn { (v, h - 1 - u) } else { (u, v) };
+                let sy = if stride < 0 { h - 1 - sy } else { sy };
+                let i = sy * rows + sx * 4;
+                p.copy_from_slice(&[data[i + 2] >> 1, data[i + 1] >> 1, data[i] >> 1, 255]);
+            }
+        }
+        self.last.clear();
+    }
+    #[cfg(any(feature = "video-probe", test))]
+    pub fn aurora(&mut self, seconds: f32) {
+        let w = self.bg.width() as usize;
+        let h = self.bg.height() as usize;
+        let wide = w > h;
+        for (y, line) in self.bg.data_mut().chunks_exact_mut(w * 4).enumerate() {
+            let t = y as f32 / h as f32;
+            let peak = 0.5
+                + 0.29 * (t * 6.28 + seconds * 0.68).sin()
+                + 0.12 * (t * 11. - seconds * 0.95).sin();
+            let tone = (0.5 + 0.5 * (seconds * 0.59 + 4.8 * t).cos()) * 39.;
+            for (x, p) in line.chunks_exact_mut(4).enumerate() {
+                let d = (x as f32 / w as f32 - peak) * if wide { 4.0 } else { 2.8 };
+                let a = (1. - d * d).max(0.);
+                let k = a * a * a;
+                p.copy_from_slice(&[
+                    (4. + k * (48. - tone)) as u8,
+                    (7. + k * (21. + tone)) as u8,
+                    (16. + 70. * k) as u8,
+                    255,
+                ]);
+            }
+        }
+        self.last.clear();
     }
     pub fn update(&mut self, d: &Value) -> bool {
         self.paint_sample(d, true, 1.)
@@ -602,5 +672,28 @@ fn black_background_is_reversible_and_builtin_only() {
             e.background(scene, false).unwrap();
             assert_eq!(e.bg.data(), original.data());
         }
+    }
+}
+
+#[test]
+fn moving_layers_preserve_labels_and_rotate() {
+    let mut e = Engine::new(crate::builtin(1, false).unwrap()).unwrap();
+    let ink = e.foreground(1);
+    assert!(!ink.is_empty());
+    let rgb = [0, 0, 254, 0, 252, 0, 0, 0];
+    e.movie(&rgb, 1, 2, 4);
+    assert_eq!(&e.bg.data()[..4], &[127, 0, 0, 255]);
+    e.movie(&rgb, 1, 2, -4);
+    assert_eq!(&e.bg.data()[..4], &[0, 0, 126, 255]);
+    e.movie(&rgb, 2, 1, 8);
+    assert_eq!(&e.bg.data()[..4], &[127, 0, 0, 255]);
+    e.aurora(0.);
+    let a = e.bg.clone();
+    e.aurora(2.);
+    assert!(a.data() != e.bg.data());
+    e.overlay(&ink);
+    for (i, p) in ink {
+        let j = 4 * i as usize;
+        assert_eq!(&e.bg.data()[j..j + 4], &p)
     }
 }

@@ -179,6 +179,31 @@ pub fn attach(d: &mut Value, slots: &Slots) {
             }
         }
     }
+    if let Some(rows) = d["extra"].as_array() {
+        for row in rows {
+            if let (Some(id), Some(label), Some(unit), Some(n), Some(group)) = (
+                row[0].as_str(),
+                row[1].as_str(),
+                row[2].as_str(),
+                row[3].as_f64(),
+                row[4].as_str(),
+            ) {
+                add(
+                    id,
+                    group,
+                    label,
+                    unit,
+                    match unit {
+                        "В" => 3,
+                        "ГиБ" => 2,
+                        "°C" | "Вт" => 1,
+                        _ => 0,
+                    },
+                    Some(n),
+                )
+            }
+        }
+    }
     let mut captions = json!({});
     for (i, id) in slots.iter().enumerate() {
         captions[format!("CAP_{i}")] = json!(items[id]["name"].as_str().unwrap_or(id));
