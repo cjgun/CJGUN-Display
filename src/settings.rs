@@ -12,6 +12,7 @@ pub struct Settings {
     pub brightness: u8,
     pub interval: u64,
     pub flip: bool,
+    pub landscape: bool,
     pub slots: metrics::Slots,
 }
 impl Default for Settings {
@@ -21,6 +22,7 @@ impl Default for Settings {
             brightness: 40,
             interval: 1000,
             flip: false,
+            landscape: false,
             slots: metrics::defaults(),
         }
     }
@@ -98,6 +100,7 @@ fn profile_round_trip() {
     s.interval = 250;
     s.brightness = 66;
     s.flip = true;
+    s.landscape = true;
     write(&dir, "settings.json", &serde_json::to_vec(&s).unwrap()).unwrap();
     assert_eq!(Settings::load(&dir), s);
     write(

@@ -6,7 +6,7 @@ root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root/'constructor'))
 from export_display import package
 S=2
-def make(name,slug,ac,alt,vertical=False):
+def make(name,slug,ac,alt,vertical=False,suffix=""):
     w,h=(480,1920) if vertical else (1920,480)
     im=Image.new('RGB',(w*S,h*S),(11,15,22))
     d=ImageDraw.Draw(im,'RGBA')
@@ -76,10 +76,14 @@ def make(name,slug,ac,alt,vertical=False):
     for j in range(5):line([(x,y+300+j*32),(x+bw,y+300+j*32)],track)
     add('DOWNDSPEED',x,y+300,dict(chart=dict(width=bw,height=128)),ac)
     im=im.resize((w,h),Image.Resampling.LANCZOS).quantize(96,dither=Image.Dither.NONE).convert('RGB')
-    package(root/'themes'/(slug+'.cjtheme'),name,im,widgets)
-make('Магма','magma',(255,117,55),(255,191,96))
-make('Север','north',(51,223,227),(125,152,255))
-make('Пульсар','pulsar',(177,138,255),(69,213,233),True)
+    package(root/'themes'/(slug+suffix+'.cjtheme'),name,im,widgets)
+for name,slug,ac,alt,vertical in [
+    ('Магма','magma',(255,117,55),(255,191,96),False),
+    ('Север','north',(51,223,227),(125,152,255),False),
+    ('Пульсар','pulsar',(177,138,255),(69,213,233),True),
+]:
+    make(name,slug,ac,alt,vertical)
+    make(name,slug,ac,alt,not vertical,'-landscape' if vertical else '-portrait')
 
 icon=Image.new('RGBA',(256,256))
 d=ImageDraw.Draw(icon)

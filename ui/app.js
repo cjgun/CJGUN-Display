@@ -191,7 +191,14 @@ function update(s){
  $('led').classList.toggle('on',!s.waiting&&(live||s.count===1&&!s.vendor));
  put('dim',s.w+' × '+s.h);
  put('themeName',s.name);
- put('angle',s.flip?'180°':'0°');
+ const landscape=s.w>s.h;
+ $('orientation').value=landscape?'landscape':'portrait';
+ $('orientation').disabled=s.scene>=4||s.pending;
+ $('orientation').title=s.scene>=4?'У файла темы одна компоновка':'Ориентация для всех встроенных тем';
+ $('flip').disabled=s.pending;
+ $('large').classList.toggle('landscape',landscape);
+ put('angle',((landscape?90:0)+(s.flip?180:0))+'°');
+ if(s.scene<4)all('.themes button:not([data-id="3"]) small').forEach(el=>text(el,s.w+' × '+s.h));
  $('rate').value=String(s.ms);
  if(document.activeElement!==$('brightness')){
   $('brightness').value=s.brightness;put('level',s.brightness+'%');
@@ -229,6 +236,7 @@ $('brightness').oninput=e=>$('level').textContent=e.target.value+'%';
 $('brightness').onchange=e=>post('brightness',{value:+e.target.value});
 $('startup').onchange=e=>post('startup',{enabled:e.target.checked});
 $('scan').onclick=()=>post('scan');
+$('orientation').onchange=e=>post('orientation',{landscape:e.target.value==='landscape'});
 $('flip').onclick=()=>post('flip');
 $('eco').onclick=()=>post('minimize');
 $('load').onclick=()=>$('file').click();

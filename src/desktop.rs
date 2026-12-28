@@ -49,6 +49,9 @@ enum Cmd {
         ms: u64,
     },
     Flip,
+    Orientation {
+        landscape: bool,
+    },
     Once,
     Start,
     Stop,
@@ -85,18 +88,18 @@ fn worker(
         scene: mut current,
         mut slots,
         mut flip,
+        mut landscape,
         mut interval,
         mut brightness,
     } = settings::directory()
         .map(|dir| Settings::load(&dir))
         .unwrap_or_default();
-    let mut engine = SCENES
-        .get(current)
+    let mut engine = crate::builtin(current, landscape)
         .and_then(|b| Engine::new(b).ok())
         .or_else(|| settings::imported().and_then(|b| Engine::new(&b).ok()))
         .unwrap_or_else(|| {
             current = 2;
-            Engine::new(SCENES[2]).unwrap()
+            Engine::new(crate::builtin(2, landscape).unwrap()).unwrap()
         });
     let mut startup = shell::startup();
     let mut inspect = false;
@@ -199,17 +202,24 @@ fn worker(
                     Cmd::Layout { slots: ids } if metrics::valid(&ids) && mode == Mode::Idle => {
                         slots = ids;
                         note = "Раскладка сохранена".into();
-                        imported = Some((3, Engine::new(SCENES[3])));
+                        imported = Some((3, Engine::new(crate::builtin(3, landscape).unwrap())));
                     }
                     Cmd::Scan => {
                         vendor = panel::vendor_running();
                         count = panel::count().ok();
                     }
                     Cmd::Scene { id } if mode != Mode::Once => {
-                        if let Some(b) = SCENES.get(id) {
+                        if let Some(b) = crate::builtin(id, landscape) {
                             if id != current {
                                 imported = Some((id, Engine::new(b)));
                             }
+                        }
+                    }
+                    Cmd::Orientation { landscape: target }
+                        if mode != Mode::Once && target != landscape =>
+                    {
+                        if let Some(b) = crate::builtin(current, target) {
+                            imported = Some((current, Engine::new(b)));
                         }
                     }
                     Cmd::Import { file } if mode == Mode::Idle => {
@@ -217,12 +227,18 @@ fn worker(
                             .decode(file)
                             .map_err(|_| "Файл повреждён".to_owned())
                             .and_then(|b| {
+                                if let Some(id) = crate::identify(&b) {
+                                    return Engine::new(&b).map(|engine| (id, engine));
+                                }
                                 let e = Engine::new(&b)?;
                                 settings::save("imported.cjtheme", &b)
                                     .map_err(|_| "Не удалось сохранить файл темы".to_owned())?;
-                                Ok(e)
+                                Ok((SCENES.len(), e))
                             });
-                        imported = Some((4, parsed));
+                        imported = Some(match parsed {
+                            Ok((id, engine)) => (id, Ok(engine)),
+                            Err(err) => (current, Err(err)),
+                        });
                     }
                     Cmd::Rate { ms } => {
                         if settings::valid_rate(ms) {
@@ -275,6 +291,9 @@ fn worker(
             match result {
                 Ok(e) => {
                     dirty = true;
+                    if id < SCENES.len() {
+                        landscape = e.theme.landscape();
+                    }
                     current = id;
                     engine = e;
                     prefer_jpeg = false;
@@ -286,6 +305,7 @@ fn worker(
         if dirty
             && (Settings {
                 scene: current,
+                landscape,
                 slots: slots.clone(),
                 flip,
                 interval,

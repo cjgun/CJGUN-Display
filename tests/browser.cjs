@@ -14,13 +14,15 @@ const out=path.resolve(process.argv[2]);
  state.data.metrics=Object.fromEntries([...state.slots,'GPUCLOCK'].map((id,i)=>[id,{name:['Загрузка CPU','Загрузка GPU','Температура GPU','Мощность GPU','Занято ОЗУ','Занято VRAM','Приём','Передача','Частота GPU'][i],formatted:['61%','80%','61°C','376 Вт','37,5 ГБ','20 ГБ','133 Мбит/с','34 Мбит/с','2600 МГц'][i],value:1,group:['CPU','GPU','GPU','GPU','Память','Память','Сеть','Сеть','GPU'][i]}]));
  let sent=[];
  const files=['magma','north','pulsar','telemetry'];
+ const framePath=()=>path.join(out,files[state.scene]+((state.scene<2)===(state.w>state.h)?'':state.w>state.h?'-landscape':'-portrait')+'-wire.png');
  await p.exposeFunction('requestNative',async arg=>{
   const m=JSON.parse(arg);sent.push(m.cmd);
   switch(m.cmd){
-   case 'scene': Object.assign(state,{scene:m.id,name:['Магма','Север','Пульсар','Телеметрия'][m.id],w:m.id>=2?480:1920,h:m.id>=2?1920:480,seq:state.seq+1}); break;
-   case 'layout':Object.assign(state,{scene:3,slots:m.slots,name:'Телеметрия',w:480,h:1920,seq:state.seq+1});break;
+   case 'scene': Object.assign(state,{scene:m.id,name:['Магма','Север','Пульсар','Телеметрия'][m.id],seq:state.seq+1}); break;
+   case 'layout':Object.assign(state,{scene:3,slots:m.slots,name:'Телеметрия',seq:state.seq+1});break;
    case 'brightness':state.brightness=m.value;break;
    case 'rate':state.ms=m.ms;break;
+   case 'orientation': Object.assign(state,{w:m.landscape?1920:480,h:m.landscape?480:1920,seq:state.seq+1});break;
    case 'startup':state.startup=m.enabled;break;
    case 'scan':state.count=1;break;
    case 'start':state.live=true;break;
@@ -32,8 +34,8 @@ const out=path.resolve(process.argv[2]);
  await p.addInitScript(()=>{window.ipc={postMessage:s=>window.requestNative(s).then(()=>window.refresh())}});
  await p.route(app+'**',async r=>{
     const f=new URL(r.request().url()).pathname.slice(1);
-    if(f==='state')return r.fulfill({json:state});
-    if(f==='frame')return r.fulfill({path:path.join(out,files[state.scene]+'-wire.png')});
+    if(f==='state')return r.fulfill({json:{...state,bytes:fs.statSync(framePath()).size}});
+    if(f==='frame')return r.fulfill({path:framePath()});
     if(['','ui.css','app.js','RussoOne.ttf'].includes(f))return r.fulfill({path:'ui/'+(f||'index.html')});
     return r.fulfill({status:404});
  });
@@ -55,7 +57,26 @@ const out=path.resolve(process.argv[2]);
  await p.click('#apply');await p.waitForSelector('[data-id="3"].active');assert.equal(state.slots[1],'GPUCLOCK');
  await p.click('[data-id="2"]');await p.waitForSelector('[data-id="2"].active');
  for(const tab of ['sensors','info','screen']){await p.click('[data-tab='+tab+']');assert(await p.isVisible('#'+tab))}
- await p.click('[data-id="0"]');await p.waitForSelector('#screen:not(.vertical)');
+ for (const [orientation,base] of [['landscape',90],['portrait',0]]){
+   await p.selectOption('#orientation',orientation);
+   for(const id of [0,1,2,3]){
+     await p.click('[data-id="'+id+'"]');await p.waitForSelector('[data-id="'+id+'"].active');
+     for(const a of [base,base+180]){
+       await p.waitForFunction(deg=>document.querySelector('#angle').textContent===deg+'°',a);
+       assert.equal(await p.inputValue('#orientation'),orientation);
+       assert.equal(await p.isVisible('#screen.vertical'),base===0);
+       await p.click('#flip');
+     }
+     await p.waitForFunction(deg=>document.querySelector('#angle').textContent===deg+'°',base);
+   }
+   if(base===90){
+     await p.waitForTimeout(240);
+     await p.screenshot({path:out+'/landscape.png'});
+     await p.click('#zoom');await p.waitForSelector('#large.landscape[open]');
+     await p.locator('#bigFrame').evaluate(el=>el.decode());const r=await p.locator('#bigFrame').boundingBox();console.log('zoom',r);assert(Math.abs(r.width/r.height-4)<.02);
+     await p.click('#close');
+   }
+ }
  await p.click('[data-id="2"]');await p.waitForSelector('.vertical');
  await p.screenshot({path:out+'/vertical.png'});
  await p.click('[data-id="1"]'); await p.waitForSelector('[data-id="1"].active');
@@ -74,6 +95,7 @@ const out=path.resolve(process.argv[2]);
  for (const [width,height] of [[780,540],[960,620],[1360,768],[1600,900]]){
    await p.setViewportSize({width,height});
    for (const id of [0,2]){
+    await p.selectOption('#orientation',id===0?'landscape':'portrait');
     await p.click('[data-id="'+id+'"]');await p.waitForSelector('[data-id="'+id+'"].active');
     assert(await p.evaluate(()=>document.body.scrollWidth<=innerWidth));
     if(width===780 && id===2)await p.screenshot({path:out+'/compact.png'});

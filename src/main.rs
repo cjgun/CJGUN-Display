@@ -27,6 +27,47 @@ const SCENES: [&[u8]; 4] = [
     include_bytes!("../themes/telemetry.cjtheme"),
 ];
 
+const ALTERNATES: [&[u8]; 4] = [
+    include_bytes!("../themes/magma-portrait.cjtheme"),
+    include_bytes!("../themes/north-portrait.cjtheme"),
+    include_bytes!("../themes/pulsar-landscape.cjtheme"),
+    include_bytes!("../themes/telemetry-landscape.cjtheme"),
+];
+fn builtin(id: usize, landscape: bool) -> Option<&'static [u8]> {
+    let layouts = if (id < 2) == landscape {
+        SCENES
+    } else {
+        ALTERNATES
+    };
+    layouts.get(id).copied()
+}
+fn identify(bytes: &[u8]) -> Option<usize> {
+    (0..SCENES.len()).find(|&id| bytes == SCENES[id] || bytes == ALTERNATES[id])
+}
+#[test]
+fn paired_layouts() {
+    for id in 0..SCENES.len() {
+        let a = builtin(id, false).unwrap();
+        let b = builtin(id, true).unwrap();
+        assert_eq!(identify(a), Some(id));
+        assert_eq!(identify(b), Some(id));
+        let portrait = Engine::new(a).unwrap().theme;
+        let landscape = Engine::new(b).unwrap().theme;
+        assert!(!portrait.landscape() && landscape.landscape());
+        assert_eq!(portrait.name, landscape.name);
+        let sensors = |t: &theme::Theme| {
+            let mut keys = t
+                .widgets
+                .iter()
+                .map(|w| w.sensor.clone())
+                .collect::<Vec<_>>();
+            keys.sort();
+            keys
+        };
+        assert_eq!(sensors(&portrait), sensors(&landscape));
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() >= 2 && args[1] == "--bench" {
@@ -136,7 +177,7 @@ fn skip_unchanged() {
 
 #[test]
 fn wire_images() {
-    for bytes in SCENES {
+    for bytes in SCENES.into_iter().chain(ALTERNATES) {
         let mut e = Engine::new(bytes).unwrap();
         let mut d = data::sample(14);
         d["time"] = serde_json::json!("12:59:48");

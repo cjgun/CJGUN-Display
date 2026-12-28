@@ -46,8 +46,8 @@
  <div class="themes">
  <button data-id="2" style="--t:#b88cff"><i class="art"></i><span>Пульсар<small>480 × 1920</small></span><i class="check"></i></button>
  <button data-id="3" style="--t:#30edae"><i class="art"></i><span>Телеметрия<small>8 датчиков</small></span><i class="check"></i></button>
- <button data-id="0" style="--t:#ff8844"><i class="art"></i><span>Магма<small>1920 × 480</small></span><i class="check"></i></button>
- <button data-id="1" style="--t:#38e7ff"><i class="art"></i><span>Север<small>1920 × 480</small></span><i class="check"></i></button>
+ <button data-id="0" style="--t:#ff8844"><i class="art"></i><span>Магма<small>480 × 1920</small></span><i class="check"></i></button>
+ <button data-id="1" style="--t:#38e7ff"><i class="art"></i><span>Север<small>480 × 1920</small></span><i class="check"></i></button>
  </div>
  <button class="link" id="edit"><i data-icon="sliders"></i>Настроить телеметрию</button>
  </article>
@@ -55,7 +55,8 @@
  <div class="row"><h2><i data-icon="sun"></i>Яркость</h2><b id="level">40%</b></div>
  <input aria-label="Яркость" type="range" min="1" max="100" value="40" id="brightness">
  <div class="controls"><label>Обновление<select id="rate"><option value="250">250 мс</option><option value="500">500 мс</option><option selected value="1000">1 с</option><option value="2000">2 с</option><option value="5000">5 с</option></select></label>
- <div>Поворот<button id="flip"><i data-icon="flip"></i><span id="angle">0°</span></button></div></div>
+ <label>Ориентация<select id="orientation"><option value="portrait">Вертикально</option><option value="landscape">Горизонтально</option></select></label>
+ <div>Поворот<button id="flip" title="Развернуть на 180°"><i data-icon="flip"></i><span id="angle">0°</span></button></div></div>
  </article>
  <div class="actions"><button id="once"><i data-icon="send"></i>Один кадр</button><button class="primary" id="start"><i></i><span id="startLabel">Запустить</span></button></div>
 </aside>
