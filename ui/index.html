@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CJGUN Display</title><link href="ui.css" rel="stylesheet"></head>
+<body>
+<header>
+<div class="brand"><svg width="41" height="38" viewBox="0 0 42 38" fill="none" stroke="currentColor" stroke-width="3.1"><rect x="2" y="4" width="38" height="26" rx="5"/><path d="M12 35h18M10 23l7-12m0 12 7-12m0 12 7-12"/></svg><div>DISPLAY<small>CJGUN / 0.1.0 α1</small></div></div>
+<nav><button data-tab="screen" class="selected"><i data-icon="screen"></i>Панель</button><button data-tab="sensors"><i data-icon="signal"></i>Датчики</button><button data-tab="info"><i data-icon="usb"></i>USB</button></nav>
+<div class="end"><span id="time">--:--:--</span><button class="tool" id="eco" title="Свернуть и выгрузить интерфейс" aria-label="Свернуть и выгрузить интерфейс"><i data-icon="leaf"></i>Эко</button></div>
+</header>
+<main>
+<div class="headline"><div><b class="light" id="led"></b> TURZX 8,8″ <span class="sep">/</span><span id="dim">1920 × 480</span></div><div class="status"><span id="mode">Предпросмотр</span><button class="tool" title="Проверить подключение USB" aria-label="Проверить подключение" id="scan"><i data-icon="refresh"></i></button></div></div>
+<section id="screen">
+ <div class="stage">
+  <div id="bezel"><div id="glass"><img id="frame" alt="Предпросмотр экрана CJGUN Display"></div></div>
+ </div>
+ <div class="deck">
+ <div class="row heading"><h2>Темы</h2><button id="load"><i data-icon="import"></i>Открыть .cjtheme</button><input type="file" id="file" accept=".cjtheme" hidden></div>
+ <div class="themes">
+ <button data-id="0" style="--t:#ff874a"><i class="art"></i><span>Магма<small>1920 × 480</small></span><i class="check"></i></button>
+ <button data-id="1" style="--t:#4ddedb"><i class="art"></i><span>Север<small>1920 × 480</small></span><i class="check"></i></button>
+ <button data-id="2" style="--t:#ba93ff"><i class="art"></i><span>Пульсар<small>480 × 1920</small></span><i class="check"></i></button>
+ </div>
+ <div class="row" id="custom" hidden></div>
+ <div class="controls">
+ <label><span><i data-icon="sun"></i>Яркость <b id="level">40%</b></span><input aria-label="Яркость" type="range" min="1" max="100" value="40" id="brightness"></label>
+ <label><span>Интервал</span><select id="rate"><option value="500">0,5 с</option><option value="1000" selected>1 с</option><option value="2000">2 с</option><option value="5000">5 с</option></select></label>
+ <label><span>Поворот</span><button id="flip"><i data-icon="flip"></i><b id="angle">0°</b></button></label>
+ </div>
+ </div>
+</section>
+<section id="sensors" hidden><h2>Показания компьютера</h2><p id="hardware"></p><div id="values"></div><p>«-» означает, что показатель недоступен. Видеокарта опрашивается через NVIDIA NVML. Сеть учитывает физические адаптеры Ethernet и Wi-Fi.</p></section>
+<section id="info" hidden><h2>Подключение и диагностика</h2><div id="details"></div><p>Для проверки освободите USB, закрыв штатную программу, включая значок в трее. Сначала отправьте один кадр. Если изображение перевёрнуто, нажмите кнопку поворота и повторите тест.</p><p>«Эко» сворачивает окно и выгружает WebView2. Активный вывод продолжается. Если вывод не включён, опрос приостанавливается. Чтобы вернуться, откройте окно на панели задач.</p></section>
+<div class="bottom">
+<div class="hint" id="note" role="status">Поиск устройства…</div>
+<button id="once"><i data-icon="send"></i>Один кадр</button><button class="primary" id="start"><i data-icon="play"></i><span id="startLabel">Запустить</span></button>
+</div>
+</main>
+<footer><span id="summary"></span><span id="timing"></span></footer>
+<dialog id="confirm"><h2 id="question"></h2><p id="explain"></p><form method="dialog"><button value="cancel">Отмена</button><button class="primary" value="send">Подтвердить</button></form></dialog>
+<script src="app.js"></script></body></html>

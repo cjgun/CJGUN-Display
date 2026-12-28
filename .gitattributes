@@ -1,0 +1,8 @@
+*.bin binary
+*.dat binary
+*.cjtheme binary
+*.ttf binary
+*.ico binary
+*.patch -text -whitespace
+notices/*.txt -text -whitespace
+ui/OFL-RussoOne.txt -text -whitespace

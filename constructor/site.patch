@@ -1,0 +1,88 @@
+--- a/turzx/konstruktor/sborka.py
++++ b/turzx/konstruktor/sborka.py
+@@ -1733,7 +1733,11 @@
+     ind = render_preview_values(ov, cfg, items)
+     ind.save(os.path.join(out_dir, 'prev-ind.png'), compress_level=6)
+ 
+-    if cfg['mode'] == 'full':
++    if cfg['mode'] == 'full' and p.get('target') == 'display':
++        from export_display import export
++        export(cfg, items, still, ov, out_dir)
++        cfg['mode'] = 'display'
++    elif cfg['mode'] == 'full':
+         build_turtheme(cfg, cfg['kod'], w, h, items, still, ov, comp_prev,
+                        os.path.join(out_dir, cfg['imya'] + '.turtheme'), video_file=None)
+         if cfg['vf']:
+@@ -1750,7 +1754,10 @@
+         params = json.load(open(sys.argv[1], encoding='utf-8'))
+         outdir = sys.argv[2]
+         cfg = run_build(params, outdir)
+-        if cfg['mode'] == 'preview':
++        if cfg['mode'] == 'display':
++            print(json.dumps(dict(ok=True, mode='display', imya=cfg['imya'], orient=cfg['orient'],
++                                  lay=cfg['lay'], bytes=os.path.getsize(os.path.join(outdir,'display.cjtheme')))))
++        elif cfg['mode'] == 'preview':
+             print(json.dumps({
+                 'ok': True,
+                 'mode': 'preview',
+--- a/turzx/konstruktor/index.php
++++ b/turzx/konstruktor/index.php
+@@ -413,6 +413,8 @@
+           </div>
+           <p class="konst__meta" id="k-meta">Превью темы 480×1920.</p>
+           <div class="konst__dls">
++            <button type="button" class="dl" id="k-display">Скачать для CJGUN Display (.cjtheme)</button>
++            <small>Тестовая версия 0.1. Статичный фон, живые датчики и шрифт Russo One для значений. Недоступные датчики обозначены прочерком. Кнопки ниже собирают темы TURZX.</small>
+             <a class="dl" id="k-dl" href="#download">Скачать пакет (тема) →</a>
+             <a class="dl" id="k-dl2" href="#download-theme" hidden>Скачать только тему →</a>
+             <a class="dl" id="k-dl3" href="#download-video" hidden>Скачать только видеопетлю →</a>
+@@ -865,6 +867,27 @@
+         runFullBuild(which);
+       });
+     }
++    document.getElementById('k-display').addEventListener('click', async function () {
++      var p = collectParams('full');
++      if (p.fon === 'custom' && !p.custom_id) { status.textContent='Выберите картинку фона.'; return; }
++      p.target = 'display';
++      p.video = false;
++      this.disabled = true;
++      status.textContent = 'Готовлю тему CJGUN Display…';
++      try {
++        const response = await fetch('build.php', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
++        const result = await response.json();
++        if (!result.ok || !result.theme) throw Error(result.error || 'Нет файла темы');
++        const link = document.createElement('a');
++        link.href = result.theme;
++        link.download = p.imya+'.cjtheme';
++        document.body.appendChild(link);
++        link.click();
++        link.remove();
++        status.textContent='Тема CJGUN Display готова ('+humanSize(result.bytes)+').';
++      } catch (e) { status.textContent = 'Ошибка сборки CJGUN Display. '+e.message; }
++      finally { this.disabled = false; }
++    });
+     interceptDownloadClick(dl, 'zip');
+     interceptDownloadClick(dl2, 'tzo');
+     interceptDownloadClick(dl3, 'vzo');
+--- a/turzx/konstruktor/build.php
++++ b/turzx/konstruktor/build.php
+@@ -208,6 +208,7 @@
+     'badge'      => $cut((string) ($in['badge'] ?? ''), 24),
+     'tag'        => $cut((string) ($in['tag'] ?? ''), 28),
+     'mode'       => $modeIn,
++    'target'     => ($in['target'] ?? '') === 'display' ? 'display' : 'turzx',
+ ];
+ 
+ $id = bin2hex(random_bytes(6));
+@@ -242,7 +243,10 @@
+         'prev'   => '/turzx/konstruktor/gen/' . $id . '/prevyu.png',
+         'pind'   => '/turzx/konstruktor/gen/' . $id . '/prev-ind.png',
+     ];
+-    if (($res['mode'] ?? $modeIn) === 'full') {
++    if (($res['mode'] ?? '') === 'display') {
++        $resp['theme'] = '/turzx/konstruktor/gen/' . $id . '/display.cjtheme';
++        $resp['bytes'] = $res['bytes'];
++    } elseif (($res['mode'] ?? $modeIn) === 'full') {
+         $resp['bytes'] = $res['bytes'];
+         $resp['zip']   = '/turzx/konstruktor/gen/' . $id . '/' . rawurlencode($res['zip']);
+         $resp['tzo']   = '/turzx/konstruktor/gen/' . $id . '/' . rawurlencode($res['tzo']);

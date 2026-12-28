@@ -1,0 +1,349 @@
+use crate::{
+    data,
+    theme::{Kind, Result, Rgb, Theme},
+};
+use fontdue::{Font, Metrics};
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+use tiny_skia::*;
+struct Glyph {
+    m: Metrics,
+    alpha: Vec<u8>,
+}
+pub struct Engine {
+    pub theme: Theme,
+    bg: Pixmap,
+    buf: Pixmap,
+    portrait: Vec<u8>,
+    font: Font,
+    cache: HashMap<(u16, char), Glyph>,
+    history: HashMap<String, VecDeque<u16>>,
+    last: Vec<String>,
+}
+fn paint(c: Rgb) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8(c[0], c[1], c[2], 255);
+    p
+}
+fn rect(dst: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: Rgb) {
+    if let Some(r) = Rect::from_xywh(x, y, w, h) {
+        dst.fill_rect(r, &paint(c), Transform::identity(), None);
+    }
+}
+fn stroke(dst: &mut Pixmap, b: PathBuilder, c: Rgb, width: f32) {
+    if let Some(path) = b.finish() {
+        dst.stroke_path(
+            &path,
+            &paint(c),
+            &Stroke {
+                width,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+}
+fn arc(dst: &mut Pixmap, x: f32, y: f32, r: f32, th: f32, c: Rgb, start: f32, end: f32) {
+    let mut b = PathBuilder::new();
+    let n = (((end - start) * r * 3.).ceil() as usize).max(2);
+    for j in 0..=n {
+        let a = std::f32::consts::TAU * (start + (end - start) * j as f32 / n as f32);
+        let (xx, yy) = (x + r * a.sin(), y - r * a.cos());
+        if j == 0 {
+            b.move_to(xx, yy)
+        } else {
+            b.line_to(xx, yy)
+        }
+    }
+    stroke(dst, b, c, th);
+}
+impl Engine {
+    pub fn new(bytes: &[u8]) -> Result<Self> {
+        let (theme, bg) = crate::theme::load(bytes)?;
+        Ok(Self {
+            theme,
+            buf: bg.clone(),
+            bg,
+            portrait: vec![0; 480 * 1920 * 4],
+            font: Font::from_bytes(
+                include_bytes!("../ui/RussoOne.ttf") as &[u8],
+                Default::default(),
+            )
+            .unwrap(),
+            history: HashMap::new(),
+            cache: HashMap::new(),
+            last: vec![],
+        })
+    }
+    pub fn update(&mut self, d: &Value) -> bool {
+        let mut sig = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for w in &self.theme.widgets {
+            let value = data::value(d, &w.sensor);
+            let item = match w.kind {
+                Kind::Text { unit, .. } => data::label(d, &w.sensor, unit),
+                Kind::Chart { .. } => {
+                    let h = self.history.entry(w.sensor.clone()).or_default();
+                    if seen.insert(&w.sensor) {
+                        if let Some(v) = value {
+                            if h.len() >= 60 {
+                                h.pop_front();
+                            }
+                            h.push_back(v.round().clamp(0., 65535.) as u16);
+                        } else {
+                            h.clear()
+                        }
+                    }
+                    format!("{h:?}")
+                }
+                _ => value.map(|v| format!("{v:.0}")).unwrap_or_default(),
+            };
+            sig.push(item);
+        }
+        if sig == self.last && !self.last.is_empty() {
+            return false;
+        }
+        if sig.is_empty() {
+            sig.push("still".into());
+            if sig == self.last {
+                return false;
+            }
+        }
+        self.last = sig;
+        self.buf.data_mut().copy_from_slice(self.bg.data());
+        for (i, w) in self.theme.widgets.iter().enumerate() {
+            let (x, y, c) = (w.x as f32, w.y as f32, w.color);
+            let ratio =
+                (data::value(d, &w.sensor).unwrap_or(0.).round() as f32 / 100.).clamp(0., 1.);
+            match w.kind {
+                Kind::Text {
+                    size,
+                    align,
+                    max_width,
+                    ..
+                } => {
+                    let s = &self.last[i];
+                    let mut size = size;
+                    let width: f32 = s
+                        .chars()
+                        .map(|ch| self.font.metrics(ch, size as f32).advance_width)
+                        .sum();
+                    if max_width != 0 && width > max_width as f32 {
+                        size = ((size as f32 * max_width as f32 / width) as u16).max(7)
+                    }
+                    let mut left = x - s
+                        .chars()
+                        .map(|ch| self.font.metrics(ch, size as f32).advance_width)
+                        .sum::<f32>()
+                        * align as f32
+                        * 0.5;
+                    if self.cache.len() > 768 {
+                        self.cache.clear();
+                    }
+                    let (pw, ph) = (self.buf.width() as i32, self.buf.height() as i32);
+                    let dst = self.buf.data_mut();
+                    for ch in s.chars() {
+                        let g = self.cache.entry((size, ch)).or_insert_with(|| {
+                            let (m, alpha) = self.font.rasterize(ch, size as f32);
+                            Glyph { m, alpha }
+                        });
+                        let m = g.m;
+                        let base_x = left.round() as i32 + m.xmin;
+                        let base_y = w.y as i32 - m.ymin - m.height as i32;
+                        for row in 0..m.height {
+                            let yy = base_y + row as i32;
+                            if yy < 0 || yy >= ph {
+                                continue;
+                            }
+                            for col in 0..m.width {
+                                let xx = base_x + col as i32;
+                                if xx < 0 || xx >= pw {
+                                    continue;
+                                }
+                                let a = g.alpha[row * m.width + col] as u16;
+                                if a == 0 {
+                                    continue;
+                                }
+                                let pos = ((yy * pw + xx) * 4) as usize;
+                                for k in 0..3 {
+                                    dst[pos + k] =
+                                        ((dst[pos + k] as u16 * (255 - a) + c[k] as u16 * a) / 255)
+                                            as u8;
+                                }
+                            }
+                        }
+                        left += m.advance_width;
+                    }
+                }
+                Kind::Bar {
+                    width,
+                    height,
+                    track,
+                    reverse,
+                } => {
+                    let len = width as f32;
+                    rect(&mut self.buf, x, y, len, height as f32, track);
+                    rect(
+                        &mut self.buf,
+                        x + if reverse { len * (1. - ratio) } else { 0. },
+                        y,
+                        len * ratio,
+                        height as f32,
+                        c,
+                    );
+                }
+                Kind::Ring {
+                    radius,
+                    thickness,
+                    track,
+                    segments,
+                } => {
+                    let th = thickness as f32;
+                    let r = radius as f32 - th / 2.;
+                    if segments > 0 {
+                        let count = segments as f32;
+                        for j in 0..segments {
+                            let col = if (j as f32) < (count * ratio).round() {
+                                c
+                            } else {
+                                track
+                            };
+                            arc(
+                                &mut self.buf,
+                                x,
+                                y,
+                                r,
+                                th,
+                                col,
+                                (j as f32 + 0.1) / count,
+                                (j as f32 + 0.9) / count,
+                            )
+                        }
+                    } else {
+                        arc(&mut self.buf, x, y, r, th, track, 0., 1.);
+                        if ratio > 0. {
+                            arc(&mut self.buf, x, y, r, th, c, 0., ratio)
+                        }
+                    }
+                }
+                Kind::Chart { width, height } => {
+                    let h = &self.history[&w.sensor];
+                    let max = (*h.iter().max().unwrap_or(&0)).max(100) as f32;
+                    let mut b = PathBuilder::new();
+                    for (n, v) in h.iter().enumerate() {
+                        let xx = x + width as f32 * n as f32 / 59.;
+                        let yy = y + height as f32 * (1. - *v as f32 / max);
+                        if n == 0 {
+                            b.move_to(xx, yy)
+                        } else {
+                            b.line_to(xx, yy)
+                        }
+                    }
+                    if h.len() > 1 {
+                        stroke(&mut self.buf, b, c, 3.)
+                    }
+                }
+            }
+        }
+        true
+    }
+    pub fn png(&self) -> Vec<u8> {
+        self.buf.encode_png().unwrap()
+    }
+    pub fn prepare(&mut self, flip: bool) {
+        let src = self.buf.data();
+        if self.theme.landscape() || flip {
+            rotate(src, &mut self.portrait, self.theme.landscape(), flip);
+        } else {
+            self.portrait.copy_from_slice(src);
+        }
+    }
+    /// One packet per frame. Stick to JPEG once a detailed theme exceeds
+    /// the conservative PNG limit, to avoid repeated double encoding.
+    pub fn packet(&mut self, prefer_jpeg: &mut bool) -> Result<Vec<u8>> {
+        if !*prefer_jpeg {
+            let png = self.packet_png();
+            if png.len() <= crate::panel::PNG_LIMIT {
+                return Ok(png);
+            }
+            *prefer_jpeg = true;
+        }
+        self.jpeg()
+    }
+    pub fn packet_png(&mut self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(500000);
+        {
+            let mut p = png::Encoder::new(&mut bytes, 480, 1920);
+
+            p.set_color(png::ColorType::Rgba);
+            p.set_filter(if self.theme.landscape() {
+                png::FilterType::Up
+            } else {
+                png::FilterType::Sub
+            });
+            p.set_compression(png::Compression::Fast);
+            p.write_header()
+                .unwrap()
+                .write_image_data(&self.portrait)
+                .unwrap();
+        }
+        bytes
+    }
+    pub fn jpeg(&self) -> Result<Vec<u8>> {
+        let data = &self.portrait;
+        for quality in [90, 78, 62] {
+            let mut bytes = Vec::with_capacity(150000);
+            jpeg_encoder::Encoder::new(&mut bytes, quality)
+                .encode(data, 480, 1920, jpeg_encoder::ColorType::Rgba)
+                .map_err(|e| e.to_string())?;
+            if bytes.len() <= crate::panel::JPEG_LIMIT {
+                return Ok(bytes);
+            }
+        }
+        Err("Кадр больше 1 МиБ".into())
+    }
+}
+fn rotate(src: &[u8], dest: &mut [u8], landscape: bool, flip: bool) {
+    let n = 480 * 1920;
+    for tile in (0..1920).step_by(32) {
+        for row in 0..480 {
+            for col in tile..tile + 32 {
+                let a = if landscape {
+                    row * 1920 + col
+                } else {
+                    col * 480 + row
+                };
+                let b = col * 480 + if landscape { 479 - row } else { row };
+                let b = if flip { n - 1 - b } else { b };
+                dest[b * 4..b * 4 + 4].copy_from_slice(&src[a * 4..a * 4 + 4])
+            }
+        }
+    }
+}
+#[test]
+fn orientation() {
+    let mut src = vec![0; 480 * 1920 * 4];
+    src[0] = 42;
+    src[1919 * 4] = 77;
+    let mut out = src.clone();
+    rotate(&src, &mut out, true, false);
+    assert_eq!(out[479 * 4], 42);
+    assert_eq!(out[out.len() - 4], 77);
+    rotate(&src, &mut out, true, true);
+    assert_eq!(out[0], 77);
+}
+
+#[test]
+fn busy_background_selects_jpeg() {
+    let mut scene = Engine::new(crate::SCENES[1]).unwrap();
+    let mut n: u32 = 17;
+    for px in scene.portrait.chunks_exact_mut(4) {
+        n = n.wrapping_mul(1664525).wrapping_add(1013904223);
+        px[..3].copy_from_slice(&n.to_le_bytes()[1..]);
+        px[3] = 255;
+    }
+    let mut jpeg = false;
+    let packet = scene.packet(&mut jpeg).unwrap();
+    assert!(jpeg && packet.starts_with(&[255, 216]) && packet.len() <= crate::panel::JPEG_LIMIT);
+}
