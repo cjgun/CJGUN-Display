@@ -425,7 +425,7 @@ const hex=c=>'#'+c.map(n=>n.toString(16).padStart(2,'0')).join('');
 const rgb=s=>s.slice(1).match(/../g).map(x=>parseInt(x,16));
 const typeOfLayer=l=>Object.keys(l.widget.kind)[0];
 const currentLayer=()=>layout?.layers[selection];
-const labelFor=l=>sensors[l.widget.sensor]||l.widget.sensor;
+const labelFor=l=>l.caption||sensors[l.widget.sensor]||l.widget.sensor;
 function drawStack(){
  const list=$('layerList'),scroll=list.scrollTop;
  put('layerCount',layout.layers.length);
@@ -470,10 +470,11 @@ function drawEditor(){
  if(!l)return;
  const w=l.widget,kind=typeOfLayer(l),props=w.kind[kind];
  all('[data-for]').forEach(label=>label.hidden=!label.dataset.for.split(' ').includes(kind));
- const options={...sensors};if(!options[w.sensor])options[w.sensor]=w.sensor;
+ const options={...sensors};if(kind==='text')options.TEXT='Своя надпись';if(!options[w.sensor])options[w.sensor]=w.sensor;
  if(kind!=='text')for(const id of Object.keys(options))if(id!==w.sensor&&/^(CAP_|TIME|DAY|DATE|CPUMODEL|GPUMODEL)/.test(id))delete options[id];
  $('source').replaceChildren(...Object.entries(options).map(([id,label])=>new Option(label,id)));
- const values={source:w.sensor,posX:w.x,posY:w.y,alpha:l.opacity,color:hex(w.color),font:l.font,plot:l.plot,span:l.span,weight:l.weight,...props};
+ $('captionRow').hidden=l.caption==null;$('caption').value=l.caption||'';
+ const values={source:l.caption!=null?'TEXT':w.sensor,posX:w.x,posY:w.y,alpha:l.opacity,color:hex(w.color),font:l.font,plot:l.plot,span:l.span,weight:l.weight,...props};
  if(props.track)values.track=hex(props.track);
  for(const [id,value] of Object.entries(values))$(id).value=typeof value==='boolean'?Number(value):value;
  put('alphaValue',l.opacity+'%');limits()
@@ -492,7 +493,11 @@ function editField(input){
  if(input.type==='number'){
   v=Math.max(+input.min,Math.min(+input.max,Math.round(+v||0)));input.value=v
  }
- if(id==='source')w.sensor=v;
+ if(id==='source'){
+  w.sensor=v;
+  if(v==='TEXT')l.caption=l.caption??'Надпись';else delete l.caption;
+  $('captionRow').hidden=v!=='TEXT';$('caption').value=l.caption||''
+ }else if(id==='caption'){l.caption=v;drawStack()}
  else if(id==='color')w.color=rgb(v);
  else if(id==='track')k.track=rgb(v);
  else if(id==='alpha'){l.opacity=+v;put('alphaValue',v+'%')}
@@ -541,7 +546,7 @@ function outline(){
  let x=w.x,y=w.y,width=k.width,height=k.height;
  if(k.radius){width=height=2*k.radius;x-=k.radius;y-=k.radius}
  if(k.size){
-  width=Math.min(k.max_width||view.w,k.size*({TIME:4.7,DATE:6,DAY:6.5}[w.sensor]||3.3));
+  width=Math.min(k.max_width||view.w,k.size*(l.caption?l.caption.length*.63:({TIME:4.7,DATE:6,DAY:6.5}[w.sensor]||3.3)));
   height=k.size*1.04;x-=width*k.align/2;y-=k.size*.84
  }
  width=Math.min(view.w,Math.max(14,width));height=Math.min(view.h,Math.max(14,height));

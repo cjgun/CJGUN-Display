@@ -23,6 +23,12 @@ pub enum Plot {
 #[serde(deny_unknown_fields)]
 pub struct Layer {
     pub widget: Widget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     pub opacity: u8,
     pub font: Face,
     pub plot: Plot,
@@ -44,6 +50,9 @@ impl Design {
                 .iter()
                 .map(|w| Layer {
                     widget: w.clone(),
+                    caption: None,
+                    group: None,
+                    locked: false,
                     opacity: 100,
                     font: Face::Russo,
                     plot: Plot::Line,
@@ -57,7 +66,14 @@ impl Design {
         if self.background > 100
             || self.layers.len() > 100
             || self.layers.iter().any(|l| {
-                l.opacity > 100 || !(1..=12).contains(&l.weight) || !matches!(l.span, 15 | 30 | 60)
+                l.caption.as_ref().is_some_and(|s| {
+                    !matches!(l.widget.kind, crate::theme::Kind::Text { .. })
+                        || s.chars().count() > 128
+                        || s.chars().any(char::is_control)
+                }) || l.group == Some(0)
+                    || l.opacity > 100
+                    || !(1..=12).contains(&l.weight)
+                    || !matches!(l.span, 15 | 30 | 60)
             })
         {
             return false;

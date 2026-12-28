@@ -93,13 +93,15 @@ cargo test --release --locked -- --ignored --exact video::intel_vaapi --nocaptur
 
 Запустите CJGUN-Video.exe gpu в рабочем сеансе Windows. Затем в Display выберите AMD, запустите вывод и сверьте название фактического кодировщика во вкладке USB. После остановки выберите «Авто» и проверьте повторно. Временное предпочтение GPU при ошибке запуска устанавливается родительским процессом Display или диагностикой gpu. Прямой вызов внутреннего --stream из тестов выполняется без этой логики.
 
-## Alpha.10
+## Alpha.11
 
-Самодостаточная страница constructor/index.html работает без сервера. Для генерации тестового пакета с двумя анимированными фонами нужны Node.js, Playwright Chromium и FFmpeg с libx264.
+Для сборки автономного HTML из constructor/ нужен Python 3. Полученный файл положите в архив как constructor/index.html. Встроены шрифт и его лицензия. Для генерации тестового пакета с двумя анимированными фонами нужны Node.js, Playwright Chromium и FFmpeg с libx264.
 
 ```sh
-node tests/package.cjs checks/package
+python3 tools/constructor.py editor.html
+EDITOR=editor.html node tests/package.cjs checks/package
+target/release/cjgun-display --render checks/package/Vector.cjtheme checks/package/vector.png
 target/release/cjgun-display --render checks/package/North-Flow.cjtheme checks/package/sample.png
 ```
 
-Для отдельного теста Windows используйте пустой временный профиль LOCALAPPDATA, содержащий CJGUN/Display/test-only и файл CJGUN/Display/sample.cjtheme из предыдущего шага. Скопируйте tests.exe, CJGUN-Video.exe и WebView2Loader.dll рядом друг с другом. Запустите tests.exe --ignored package::tests::windows_bundle_preview --test-threads=1. Тест пишет только в изолированный профиль, вывод на USB не запускается. Не запускайте все игнорируемые тесты вместе, среди них есть проверка железа.
+Для отдельного теста Windows используйте пустой временный профиль LOCALAPPDATA, содержащий CJGUN/Display/test-only и файл checks/package/Sample.cjtheme из предыдущего шага под именем CJGUN/Display/sample.cjtheme. Скопируйте tests.exe, CJGUN-Video.exe и WebView2Loader.dll рядом друг с другом. Запустите tests.exe --ignored package::tests::windows_bundle_preview --test-threads=1. Тест пишет только в изолированный профиль, вывод на USB не запускается. Не запускайте все игнорируемые тесты вместе, среди них есть проверка железа.

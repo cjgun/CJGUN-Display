@@ -312,10 +312,14 @@ impl Engine {
         let mut sig = vec![];
         let mut seen = std::collections::HashSet::new();
         let mut gauges = std::collections::HashSet::new();
-        for w in &self.theme.widgets {
+        for (i, w) in self.theme.widgets.iter().enumerate() {
             let value = data::value(d, &w.sensor);
             let item = match w.kind {
-                Kind::Text { unit, .. } => data::label(d, &w.sensor, unit),
+                Kind::Text { unit, .. } => self
+                    .design
+                    .as_ref()
+                    .and_then(|d| d.layers[i].caption.clone())
+                    .unwrap_or_else(|| data::label(d, &w.sensor, unit)),
                 Kind::Chart { .. } => {
                     let h = self.history.entry(w.sensor.clone()).or_default();
                     if fresh && seen.insert(&w.sensor) {
@@ -1012,4 +1016,33 @@ fn chart_modes_are_distinct() {
             .all(|other: &Vec<u8>| other.as_slice() != e.screen_rgba()));
         prev.push(e.screen_rgba().to_vec());
     }
+}
+
+#[test]
+fn literal_caption_paints_without_sensor_data() {
+    let mut e = Engine::new(crate::builtin(2, false).unwrap()).unwrap();
+    let mut d = Design::from_theme(&e.theme);
+    d.layers
+        .retain(|l| matches!(l.widget.kind, Kind::Text { .. }));
+    d.layers.truncate(1);
+    d.layers[0].caption = Some("Загрузка ЦП".into());
+    d.layers[0].widget.sensor = "TEXT".into();
+    d.layers[0].locked = true;
+    d.layers[0].group = Some(1);
+    e.customize(Some(d.clone())).unwrap();
+    e.update(&serde_json::json!({}));
+    assert_eq!(e.last[0], "Загрузка ЦП");
+    let frame = e.png();
+    d.layers[0].caption = Some("Сеть".into());
+    e.customize(Some(d.clone())).unwrap();
+    e.update(&serde_json::json!({}));
+    assert_ne!(frame, e.png());
+    d.layers[0].caption = Some("X".repeat(129));
+    assert!(e.customize(Some(d.clone())).is_err());
+    d.layers[0].caption = Some("X".into());
+    d.layers[0].widget.kind = Kind::Chart {
+        width: 3,
+        height: 3,
+    };
+    assert!(e.customize(Some(d)).is_err());
 }
