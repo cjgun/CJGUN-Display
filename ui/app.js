@@ -1,6 +1,10 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const all=s=>Array.from(document.querySelectorAll(s));
+// Keep native editing actions in text fields, suppress browser commands in the desktop UI.
+document.addEventListener('contextmenu',event=>{
+ if(!event.target.closest('input:not([type]),input[type=text],input[type=search],input[type=number],textarea,[contenteditable=true]'))event.preventDefault()
+});
 const icons={
  screen:'M3 4H21V17H3ZM12 17V21M8 21H16',
  signal:'M2 12H7L10 3L14 21L17 12H22',
@@ -133,7 +137,9 @@ $('reset').onclick=()=>{draft=[...defaults];slot=0;drawSlots()};
 $('apply').onclick=()=>{pendingLayout=true;$('apply').disabled=true;post('layout',{slots:[...draft]})};
 const videoOptions=s=>s.video||{mode:'still',fps:30};
 const sendOptions=options=>post('video',{options:{...videoOptions(view),...options}});
-all('[data-output]').forEach(b=>b.onclick=()=>sendOptions({mode:b.dataset.output}));
+all('[data-output]').forEach(b=>b.onclick=()=>{
+ if(b.getAttribute('aria-pressed')!=='true')sendOptions({mode:b.dataset.output})
+});
 all('[data-fps]').forEach(b=>b.onclick=()=>sendOptions({fps:Number(b.dataset.fps)}));
 $('encoderChoice').onchange=e=>sendOptions({mode:e.target.value});
 $('model').onchange=e=>post('compact',{enabled:e.target.value==='small'});
@@ -141,15 +147,15 @@ $('pickMovie').onclick=()=>post('chooseMovie');
 $('backdrop').onchange=e=>sendOptions({background:e.target.value,mode:videoOptions(view).mode==='still'?'auto':videoOptions(view).mode});
 $('transport').onclick=()=>selectTab('info');
 $('showPanel').onclick=()=>selectTab('screen');
+$('stopOutput').onclick=()=>{if(view.live&&!view.pending)post('stop')};
+$('diagnostics').ontoggle=()=>{if(tab==='info')info(view)};
 function info(s){
  const v=videoOptions(s),stream=s.stream||{},locked=!!(s.pending||s.live);
- const manual=['amd','nvidia','intel'].includes(v.mode);
- $('reconnect').hidden=!s.canReconnect;
- $('deviceChoice').hidden=v.mode==='still';
- $('encoderChoice').disabled=locked||v.mode==='still';
- $('encoderChoice').value=v.mode==='still'?'auto':v.mode;
- const deviceText=manual?$('encoderChoice').selectedOptions[0].textContent:'Авто';
- document.querySelector('[data-output=auto] small').textContent='H.264 · '+deviceText;
+ const still=v.mode==='still';
+ $('releasePanel').hidden=!s.canReconnect;
+ $('deviceChoice').hidden=document.querySelector('.cadence').hidden=still;
+ $('encoderChoice').disabled=locked||still;
+ $('encoderChoice').value=still?'auto':v.mode;
  $('model').value=s.compact?'small':'large';
  $('model').disabled=locked||s.scene>=4;
  $('model').title=s.scene>=4?'Для смены панели выберите встроенную тему':'Модель панели';
@@ -159,18 +165,25 @@ function info(s){
  $('bundleOption').hidden=$('bundleOption').disabled=!s.bundled;
  $('backdrop').value=v.background||'theme';
  $('movieOption').disabled=!s.hasMovie;
- put('movieHint',v.mode==='still'?'Движение доступно при выводе H.264. Выбор фона включит видео.':v.background==='bundle'?'Ролик встроен в .cjtheme. Отдельный файл не нужен.':v.background==='movie'?'MP4 воспроизводится по кругу без звука. Для просмотра нажмите «Анимация».':['aurora','contour'].includes(v.background)?'Нажмите «Анимация» на вкладке «Панель» для просмотра.':'MP4 без звука, до 128 МиБ. Размер 480 × 1920 или 1920 × 480.');
+ put('movieHint',still?'Выбор фона с движением включит режим «Видео».':v.background==='bundle'?'Видео встроено в тему. Отдельный файл не нужен.':v.background==='movie'?'MP4 воспроизводится по кругу без звука.':['aurora','contour'].includes(v.background)?'Для просмотра нажмите «Анимация» на вкладке «Панель».':'MP4 без звука, до 128 МиБ. Размер 480 × 1920 или 1920 × 480.');
  all('[data-output]').forEach(b=>{
-   b.disabled=locked;b.setAttribute('aria-pressed',String(b.dataset.output===v.mode||(manual&&b.dataset.output==='auto')));
+   b.disabled=locked;b.setAttribute('aria-pressed',String(b.dataset.output===(still?'still':'auto')));
  });
  all('[data-fps]').forEach(b=>{
    b.disabled=locked||v.mode==='still';b.setAttribute('aria-pressed',String(Number(b.dataset.fps)===v.fps));
  });
- put('method',manual?'При недоступности выбранной видеокарты Display попробует CPU, затем обычные кадры.':v.mode==='still'?'Отправлять изображение при изменении показаний. Подходит для спокойных тем.':v.mode==='auto'?'Сначала проверить видеокарты. Если они не справятся, перейти на CPU, затем на обычные кадры.':'Кодировать на процессоре. При ошибке вернуться к обычным кадрам.');
- put('policy',locked?'Для изменения режима остановите вывод.':'Опрос датчиков настраивается отдельно.');
+ $('policy').parentElement.hidden=!locked&&s.scene<4;
+ $('stopOutput').hidden=!s.live||!!s.pending;
+ put('policy',s.pending?'Идёт обмен с панелью.':s.live?'Остановите вывод, чтобы изменить настройки изображения.':'Для смены модели выберите встроенную тему.');
+ list('panelStatus',[
+  ['Вывод',s.waiting?'Переподключение':s.live?'Включён':s.pending?'Обмен с панелью':'Остановлен'],
+  ['Тема',s.name],['Размер макета',s.w+' × '+s.h],['Яркость',s.brightness+'%'],
+  ['Поворот',((s.w>s.h?90:0)+(s.flip?180:0))+'°']
+ ]);
+ if(!$('diagnostics').open)return;
  put('actualRate',s.live&&!s.waiting&&s.actual?fmt(s.actual,' кадр/с',1):'-');
  put('usbTime',fmt(s.transfer,' мс'));
- list('details',[['Интерфейс',s.compact?'COM · 1A86 / 5722':'WinUSB · 1CBE / 0088'],['Найдено панелей',s.count??'-'],['Яркость',s.brightness+'%'],['Поворот',((s.w>s.h?90:0)+(s.flip?180:0))+'°'],['Разрешение USB',s.compact?s.w+' × '+s.h:'480 × 1920']]);
+ list('details',[['Интерфейс',s.compact?'COM · 1A86 / 5722':'WinUSB · 1CBE / 0088'],['Найдено панелей',s.count??'-'],['Разрешение USB',s.compact?s.w+' × '+s.h:'480 × 1920']]);
  list('cost',[['Формат',s.format],['Кодировщик',stream.encoder||'-'],['Выбор',stream.fps?(stream.cached?'Из кэша':'После проверки'):'-'],['Частота потока',stream.fps?stream.fps+' кадр/с':'-'],['Очередь панели',stream.fps?stream.depth:'-'],[s.compact?'Записано кадров':'Подтверждено кадров',s.sent],['Размер кадра',fmt(s.bytes/1024,' КиБ',1)],['Опрос датчиков',fmt(s.sampleUs/1000,' мс',2)],['Интервал опроса',s.ms+' мс'],['Подготовка кадра',fmt((stream.fps?stream.encode_us:s.us)/1000,' мс',2)]]);
  put('diagnosis',s.compact?'Поддерживается USB35INCHIPSV2. Проверяйте изображение на экране.':stream.fallback||'Частота рассчитана по ответам USB. Время отрисовки на самой панели не измеряется.');
 }
@@ -281,7 +294,7 @@ $('eco').onclick=()=>post('minimize');
 let galleryTicket=0,pickVersion=0,awaitingFile=false;
 const desktopGallery=new ThemeGallery({
  action:'Выбрать тему',
- hint:'Предпросмотр. Выбор изменит макет в Display без запуска USB.',
+ hint:'Выберите одну тему. Для смены по таймеру нажмите «Автосмена».',
  blocked:()=>view.live?'Остановите вывод на панели, чтобы сменить тему или открыть файл.':view.pending?'Идёт обмен с панелью.':'',
  pick(){
   pickVersion=view.picked?.[0]||0;awaitingFile=true;
@@ -390,24 +403,47 @@ $('motion').onclick=()=>{playing=!playing;syncMotion()};
 document.addEventListener('visibilitychange',()=>syncMotion(true));
 const sceneTitles=['Магма','Север','Пульсар','Телеметрия'];
 const cycleDefaults={enabled:false,scenes:[0,1,2,3],seconds:60};
-$('cycle').onclick=()=>{
- put('cycleNote','От 5 до 3600 секунд. Отметьте минимум две темы. В редакторе и на импортированной теме таймер приостановлен.');
+const galleryCycle=document.createElement('button');
+galleryCycle.id='galleryCycle';
+$('pickTheme').before(galleryCycle);
+put('cancelTheme','Закрыть');
+function cycleSelection(){
+ return all('#rotation input:checked').map(i=>+i.value)
+}
+function validateCycle(){
+ const count=cycleSelection().length;
+ const error=count<2?'Отметьте хотя бы две темы.':!$('seconds').validity.valid?'Введите целое число от 5 до 3600 секунд.':'';
+ put('cycleCount','Выбрано '+count+' из 4');
+ $('cycleApply').disabled=!!error;
+ $('cycleNote').classList.toggle('warn',!!error);
+ put('cycleNote',error||(view.scene>=4?'Открыта тема из файла. Чтобы таймер заработал, выберите встроенную тему на вкладке «Панель».':'В редакторе и на темах из файлов таймер приостанавливается.'));
+}
+$('cycleDialog').oninput=validateCycle;
+$('cycle').onclick=galleryCycle.onclick=()=>{
  const c=view.cycle||cycleDefaults;
  $('seconds').value=c.seconds;$('cycleEnabled').checked=c.enabled;
  $('rotation').replaceChildren(...sceneTitles.map((name,i)=>{
     const row=document.createElement('label'),check=document.createElement('input');
     check.type='checkbox';check.checked=c.scenes.includes(i);check.value=i;
+    const image=document.querySelector('[data-id="'+i+'"] .art img');
+    if(image)row.append(image.cloneNode());
     row.append(check,name);return row
  }));
+ put('cycleApply',desktopGallery.dialog.open?'Сохранить и закрыть галерею':'Сохранить');
+ validateCycle();
+ $('cycleDialog').dataset.origin=desktopGallery.dialog.open?'gallery':'panel';
+ if(!desktopGallery.dialog.open)post('confirming',{enabled:true});
  $('cycleDialog').showModal()
 };
+$('cycleDialog').onclose=()=>{
+ if($('cycleDialog').dataset.origin==='panel')post('confirming',{enabled:false})
+};
 $('cycleApply').onclick=()=>{
- const scenes=all('#rotation input:checked').map(i=>+i.value),seconds=+$('seconds').value;
- if(!$('seconds').reportValidity()||!Number.isInteger(seconds)||seconds<5||scenes.length<2){
-    put('cycleNote','Нужно выбрать две или больше тем и интервал от 5 до 3600 секунд.');return
- }
- post('cycle',{cycle:{enabled:$('cycleEnabled').checked,seconds,scenes}});
- $('cycleDialog').close()
+ validateCycle();
+ if($('cycleApply').disabled)return;
+ post('cycle',{cycle:{enabled:$('cycleEnabled').checked,seconds:+$('seconds').value,scenes:cycleSelection()}});
+ $('cycleDialog').close();
+ if(desktopGallery.dialog.open)desktopGallery.dialog.close()
 };
 function editorMode(on){
  editing=on;editKey='';layout=null;unsaved=false;saving=false;
@@ -433,14 +469,17 @@ $('studio').onclick=()=>{
  selectTab('screen');editorMode(true)
 };
 function syncStudio(s){
- put('signalState',editing?'СТУДИЯ':s.waiting?'ПАУЗА':s.live?'USB LIVE':'ОБЗОР');
+ put('signalState',editing?'РЕДАКТОР':s.waiting?'ПАУЗА':s.live?'USB LIVE':'ОБЗОР');
  $('studio').disabled=!!(s.compact||s.pending);
- $('studio').title=s.compact?'Слои доступны на панели 8,8″':'Редактор слоёв';
+ $('studio').title=s.compact?'Редактор доступен на панели 8,8″':'Редактор темы';
  $('motion').hidden=!!s.compact;$('motionLabel').hidden=!!s.compact;
  if(s.compact&&playing){playing=false;syncMotion()}
  const cycle=s.cycle||cycleDefaults;
  $('cycle').classList.toggle('active',cycle.enabled);
- put('cycle',cycle.enabled?(s.scene>=4?'Пауза':'Авто · '+cycle.seconds+' с'):'Автосмена');
+ const label=!cycle.enabled?'Автосмена':s.scene>=4?'Автосмена · пауза':'Автосмена · '+cycle.scenes.length;
+ put('cycle',label);
+ text(galleryCycle,label);
+ galleryCycle.title=$('cycle').title=cycle.enabled&&s.scene<4?'Каждые '+cycle.seconds+' с':'Настроить смену встроенных тем';
  if(!playing&&!editing&&!$('motionLabel').classList.contains('warn'))put('motionLabel',effectName[s.video?.background||'theme']);
  const state=s.editor;
  if(!editing||!state)return;

@@ -78,12 +78,15 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  await p.waitForTimeout(330);
  await p.screenshot({path:out+'/display.png'});
  await p.click('[data-tab=info]');
+ assert(await p.isHidden('#deviceChoice'));assert(await p.isHidden('.cadence'));
  await p.click('[data-output=auto]');await p.click('[data-fps="15"]');
  assert.deepEqual(state.video,{mode:'auto',fps:15});
  for(const mode of ['nvidia','amd','intel','cpu','auto']){
   await p.selectOption('#encoderChoice',mode);assert.equal(state.video.mode,mode);
  }
- await p.click('[data-output=cpu]');assert.equal(state.video.mode,'cpu');
+ await p.selectOption('#encoderChoice','cpu');
+ await p.click('[data-output=auto]');assert.equal(state.video.mode,'cpu');
+ await p.click('[data-output=still]');await p.waitForSelector('#deviceChoice',{state:'hidden'});
  await p.click('[data-output=auto]');await p.click('[data-fps="30"]');
  await p.waitForSelector('[data-fps="30"][aria-pressed=true]');
  await p.mouse.move(0,0);await p.screenshot({path:out+'/output.png'});
@@ -131,6 +134,22 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  await p.click('#flip');await p.waitForFunction(()=>document.querySelector('#angle').textContent==='180°');
  await p.selectOption('#rate','2000');
  await p.click('#load');await p.waitForSelector('#applyTheme:enabled');
+ const menu=selector=>p.locator(selector).evaluate(el=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})));
+ assert.equal(await menu('[data-theme-key="0"]'),false);assert.equal(await menu('#findTheme'),true);
+ await p.click('#galleryCycle');await p.waitForSelector('#rotation img');
+ assert.equal(await p.locator('#rotation img').count(),4);
+ await p.check('#cycleEnabled');
+ for(const id of [1,2,3])await p.uncheck('#rotation input[value="'+id+'"]');
+ assert(await p.isDisabled('#cycleApply'));
+ await p.click('#rotation label:nth-child(3) img');
+ await p.fill('#seconds','3601');assert(await p.isDisabled('#cycleApply'));
+ await p.fill('#seconds','15');assert(await p.isEnabled('#cycleApply'));
+ await p.mouse.move(0,0);await p.screenshot({path:out+'/cycle.png'});
+ await p.setViewportSize({width:780,height:540});
+ assert(await p.locator('#cycleDialog').evaluate(el=>el.scrollHeight<=el.clientHeight+1&&el.scrollWidth<=el.clientWidth+1));
+ await p.click('#cycleDialog button[value=cancel]');
+ await p.setViewportSize({width:1220,height:800});
+ assert(!sent.includes('cycle'));assert(await p.isVisible('#themeGallery'));
  await p.click('[data-theme-key="0"]');assert.equal(state.scene,1);await p.click('#cancelTheme');
  assert(!sent.includes('useTheme'));
  await p.click('#load');await p.waitForSelector('#pickTheme:enabled');await p.click('#pickTheme');
@@ -144,7 +163,13 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  Object.assign(state,{canReconnect:true,stream:{fps:30,encoder:'Test GPU',depth:1,encode_us:2200},actual:29.8});
  await p.evaluate(()=>window.refresh());
  await p.click('#transport');assert(await p.isDisabled('[data-output=still]'));assert(await p.isDisabled('#model'));assert(await p.isDisabled('#encoderChoice'));assert(await p.isDisabled('#backdrop'));
- assert((await p.textContent('#actualRate')).includes('29,8'));
+ assert(await p.isVisible('#stopOutput'));assert(await p.isHidden('#reconnect'));
+ await p.mouse.move(0,0);await p.screenshot({path:out+'/settings.png'});
+ await p.setViewportSize({width:960,height:620});await p.screenshot({path:out+'/settings-small.png'});
+ assert(await p.evaluate(()=>[...document.querySelectorAll('#info .box')].every(el=>el.scrollHeight<=el.clientHeight+1)));
+ await p.setViewportSize({width:1220,height:800});
+ await p.click('#diagnostics summary');
+ await p.waitForFunction(()=>document.querySelector('#actualRate').textContent.includes('29,8'));
  await p.click('#reconnect');assert(sent.includes('reconnect'));await p.waitForSelector('#reconnect',{state:'hidden'});
  await p.click('#showPanel');
  Object.assign(state,{stream:{fps:0,fallback:'Возврат к кадрам'},actual:0});
@@ -169,6 +194,12 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  await p.click('#cycle');await p.check('#cycleEnabled');await p.fill('#seconds','10');
  await p.uncheck('#rotation input[value="1"]');await p.click('#cycleApply');
  await p.waitForFunction(()=>view.cycle?.seconds===10);assert.deepEqual(state.cycle.scenes,[0,2,3]);
+ await p.click('#load');await p.waitForSelector('#applyTheme:enabled');
+ await p.click('#galleryCycle');await p.fill('#seconds','20');await p.click('#cycleApply');
+ await p.waitForSelector('#themeGallery',{state:'hidden'});
+ await p.waitForFunction(()=>view.cycle?.seconds===20);
+ assert.deepEqual(state.cycle,{enabled:true,seconds:20,scenes:[0,2,3]});
+ assert.equal(sent.filter(cmd=>cmd==='useTheme').length,1);
  await p.click('#motion');await p.waitForFunction(()=>frameCounter>2);assert(motionFrames>=2);
  await p.click('#zoom');await p.waitForFunction(()=>document.querySelector('#bigFrame').src.includes('full=1'));
  await p.click('#close');await p.click('#motion');
@@ -221,7 +252,11 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  Object.assign(state,{seq:state.seq+1,paired:false,live:true});await p.evaluate(()=>window.refresh());
  assert(await p.isDisabled('#orientation'));assert(await p.isDisabled('#export'));assert(!await p.isDisabled('#load'));
  await p.click('#load');await p.waitForSelector('#themeShot');assert(await p.isDisabled('#applyTheme'));assert(await p.isDisabled('#pickTheme'));
- await p.click('#cancelTheme');
+ await p.click('#galleryCycle');assert((await p.textContent('#cycleNote')).includes('из файла'));
+ assert.equal(await p.locator('#rotation input:checked').count(),3);
+ await p.keyboard.press('Escape');await p.click('#cancelTheme');
+ await p.click('[data-tab=info]');await p.click('#stopOutput');
+ await p.waitForSelector('[data-output=still]:enabled');assert(!state.live);
  assert.deepEqual(errors,[]);
  console.log('app OK',sent.join(' '));
  if(process.env.SITE){
