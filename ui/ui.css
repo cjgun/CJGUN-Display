@@ -98,3 +98,6 @@ h2,h3,.actions button,.themes button{font-size:13px}.hardware,.memory span,.them
 .needle:after{content:'';position:absolute;top:1.75%;left:48%;width:4%;height:13%;background:#fff;clip-path:polygon(0 0,100% 0,50% 100%)}
 .missing{color:var(--muted)}
 @media(prefers-reduced-motion:reduce){.lit,.needle{transition:none}}
+.autorun{display:flex;align-items:center;gap:10px;font-size:14px;cursor:pointer;border-top:1px solid var(--line);padding-top:18px}
+#startup{width:17px;height:17px;accent-color:#34d7cb;margin:0;flex-shrink:0}
+.startupHint{font-size:13px;line-height:1.45;color:#abc0d6;margin:8px 0 0 27px}

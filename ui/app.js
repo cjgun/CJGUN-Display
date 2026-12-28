@@ -152,7 +152,7 @@ $('reset').onclick=()=>{draft=[...defaults];slot=0;drawSlots()};
 $('apply').onclick=()=>{pendingLayout=true;$('apply').disabled=true;post('layout',{slots:[...draft]})};
 function info(s){
  list('details',[['Интерфейс','WinUSB'],['USB VID / PID','1CBE / 0088'],['Найдено панелей',s.count??'-'],['Подтверждено кадров',s.sent],['Яркость',s.brightness+'%'],['Поворот',s.flip?'180°':'0°'],['Разрешение USB','480 × 1920']]);
- list('cost',[['Опрос и подготовка данных',fmt(s.sampleUs/1000,' мс',2)],['Отрисовка и кодирование',fmt(s.us/1000,' мс',2)],['Последняя передача',fmt(s.transfer,' мс')],['Кодек',s.format],['Размер кадра',fmt(s.bytes/1024,' КиБ')],['Интервал',s.ms+' мс'],['Состояние',s.busy?'Передача':s.live?'Вывод':'Ожидание']]);
+ list('cost',[['Опрос и подготовка данных',fmt(s.sampleUs/1000,' мс',2)],['Отрисовка и кодирование',fmt(s.us/1000,' мс',2)],['Последняя передача',fmt(s.transfer,' мс')],['Кодек',s.format],['Размер кадра',fmt(s.bytes/1024,' КиБ')],['Интервал',s.ms+' мс'],['Состояние',s.waiting?'Переподключение':s.busy?'Передача':s.live?'Вывод':'Ожидание']]);
 }
 function selectTab(name){
  if(name===tab)return;
@@ -186,8 +186,9 @@ function update(s){
   if(paintedSample!==prevSample){dashboard(s);paintedSample=prevSample}
  } else if(tab==='sensors'){rows()}else info(s);
  put('time',d.time||'');
- put('mode',live?'Вывод на панель':s.pending?'Обмен с USB':s.vendor?'Запущена TURZX':s.count===1?'Панель найдена':'Предпросмотр');
- $('led').classList.toggle('on',live||s.count===1&&!s.vendor);
+ $('startup').checked=!!s.startup;
+ put('mode',s.waiting?'Переподключение USB':live?'Вывод на панель':s.pending?'Обмен с USB':s.vendor?'Запущена TURZX':s.count===1?'Панель найдена':'Предпросмотр');
+ $('led').classList.toggle('on',!s.waiting&&(live||s.count===1&&!s.vendor));
  put('dim',s.w+' × '+s.h);
  put('themeName',s.name);
  put('angle',s.flip?'180°':'0°');
@@ -205,7 +206,7 @@ function update(s){
  $('load').disabled=live||s.pending;
  $('apply').disabled=live||s.pending||pendingLayout;
  put('hint',live?'Остановите вывод для настройки':'Сохраняет выбор и открывает предпросмотр');
- put('note',s.note||(s.pending?'Ожидание ответа панели':live?'Кадры отправляются по USB':s.vendor?'Закройте TURZX и обновите подключение':
+ put('note',s.note||(s.waiting?'Ожидание панели':'')||(s.pending?'Ожидание ответа панели':live?'Кадры отправляются по USB':s.vendor?'Закройте TURZX и обновите подключение':
     s.count===null?'Не удалось проверить USB':s.count===0?'Подключите панель для вывода по USB':
     s.count>1?'Оставьте подключённой одну панель':'Готово к отправке'));
  $('note').classList.toggle('warn',!!s.note||s.vendor);
@@ -226,6 +227,7 @@ all('[data-id]').forEach(el=>el.onclick=()=>post('scene',{id:Number(el.dataset.i
 $('rate').onchange=e=>post('rate',{ms:+e.target.value});
 $('brightness').oninput=e=>$('level').textContent=e.target.value+'%';
 $('brightness').onchange=e=>post('brightness',{value:+e.target.value});
+$('startup').onchange=e=>post('startup',{enabled:e.target.checked});
 $('scan').onclick=()=>post('scan');
 $('flip').onclick=()=>post('flip');
 $('eco').onclick=()=>post('minimize');

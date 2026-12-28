@@ -98,20 +98,28 @@ fn await_reply(op: u8, mut read: impl FnMut(Duration) -> ReadResult) -> Result<(
 }
 
 impl Panel {
-    pub fn open() -> Result<Self> {
+    pub fn open(identity: &mut Option<std::ffi::OsString>) -> Result<Self> {
         let mut dev = devices()?;
         if dev.len() != 1 {
             return Err("Подключите ровно одну панель TURZX 8,8 дюйма".into());
         }
-        let d = dev
-            .remove(0)
+        let info = dev.remove(0);
+        #[cfg(windows)]
+        let id = info.instance_id().to_os_string();
+        #[cfg(not(windows))]
+        let id = std::ffi::OsString::from(format!("{}-{:?}", info.bus_id(), info.port_chain()));
+        if identity.as_ref().is_some_and(|original| original != &id) {
+            return Err("Подключена другая панель. Для смены остановите вывод.".into());
+        }
+        *identity = Some(id);
+        let d = info
             .open()
             .wait()
             .map_err(|_| "Панель занята или недоступна. Закройте TURZX и проверьте WinUSB.")?;
         let i = d
             .claim_interface(0)
             .wait()
-            .map_err(|_| "Интерфейс USB занят")?;
+            .map_err(|_| "Панель занята. Проверьте другие копии Display и TURZX.")?;
         let mut panel = Self {
             jpeg_layer: false,
             out: i.endpoint::<Bulk, Out>(1).map_err(|e| e.to_string())?,

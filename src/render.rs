@@ -352,3 +352,116 @@ fn busy_background_selects_jpeg() {
     let packet = scene.packet(&mut jpeg).unwrap();
     assert!(jpeg && packet.starts_with(&[255, 216]) && packet.len() <= crate::panel::JPEG_LIMIT);
 }
+
+// Offline-only experiment. Exercise the same native portrait buffer as USB.
+#[cfg(all(test, not(windows)))]
+#[test]
+#[ignore = "requires ffmpeg with libx264 and ffprobe"]
+fn video_probe() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        time::Instant,
+    };
+    let path = std::env::temp_dir().join(format!("cjgun-probe-{}.mp4", std::process::id()));
+    let mut engine = Engine::new(crate::SCENES[3]).unwrap();
+    let mut png_bytes = 0;
+    for i in 0..120 {
+        engine.update(&data::sample(i));
+        engine.prepare(false);
+        png_bytes += engine.packet_png().len();
+    }
+    let mut engine = Engine::new(crate::SCENES[3]).unwrap();
+    let start = Instant::now();
+    let mut ff = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-n",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-video_size",
+            "480x1920",
+            "-framerate",
+            "30",
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-bf",
+            "0",
+            "-g",
+            "30",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = ff.stdin.take().unwrap();
+    for i in 0..120 {
+        engine.update(&data::sample(i));
+        engine.prepare(false);
+        input.write_all(&engine.portrait).unwrap();
+    }
+    drop(input);
+    assert!(ff.wait().unwrap().success());
+    let elapsed = start.elapsed();
+    let annex = path.with_extension("h264");
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-n", "-i"])
+        .arg(&path)
+        .args(["-c:v", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "h264"])
+        .arg(&annex)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for video in [&path, &annex] {
+        let verify = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-count_frames",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name,width,height,nb_read_frames",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(video)
+            .output()
+            .unwrap();
+        assert!(verify.status.success() && verify.stderr.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&verify.stdout).trim(),
+            "h264,480,1920,120"
+        );
+    }
+    if let Some(output) = std::env::var_os("DISPLAY_PROBE_MP4") {
+        let mut dest = std::fs::File::create_new(output).unwrap();
+        std::io::copy(&mut std::fs::File::open(&path).unwrap(), &mut dest).unwrap();
+    }
+    println!(
+        "120 frames, PNG {} bytes, MP4 {} bytes, Annex B {} bytes, render and encode {:?}",
+        png_bytes,
+        path.metadata().unwrap().len(),
+        annex.metadata().unwrap().len(),
+        elapsed
+    );
+    std::fs::remove_file(annex).unwrap();
+    std::fs::remove_file(path).unwrap();
+}

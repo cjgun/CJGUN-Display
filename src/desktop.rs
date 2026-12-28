@@ -1,4 +1,9 @@
 use crate::{data, metrics, output, panel, Engine, SCENES};
+use crate::{
+    recovery::{Mode, Recovery},
+    settings::{self, Settings},
+    shell,
+};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::json;
@@ -11,6 +16,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tao::platform::windows::WindowExtWindows;
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
@@ -47,6 +53,9 @@ enum Cmd {
     Start,
     Stop,
     Minimize,
+    Startup {
+        enabled: bool,
+    },
     Visible {
         value: bool,
     },
@@ -63,39 +72,36 @@ struct Preview {
 }
 type Shared = Arc<Mutex<Preview>>;
 
-fn profile() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("CJGUN/Display/layout.json"))
-}
-fn read_slots() -> Option<metrics::Slots> {
-    let path = profile()?;
-    if std::fs::metadata(&path).ok()?.len() > 2048 {
-        return None;
-    }
-    let slots = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    metrics::valid(&slots).then_some(slots)
-}
-fn save_slots(slots: &metrics::Slots) -> std::io::Result<()> {
-    let path = profile().ok_or(std::io::ErrorKind::NotFound)?;
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temp, serde_json::to_vec(slots)?)?;
-    std::fs::rename(temp, path)
-}
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Idle,
-    Once,
-    Live,
-    Stopping,
-}
-fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx: SyncSender<Cmd>) {
+fn worker(
+    rx: Receiver<Cmd>,
+    events: EventLoopProxy<Notify>,
+    shared: Shared,
+    tx: SyncSender<Cmd>,
+    mut visible: bool,
+) {
     let output = output::spawn(move |reply| tx.send(Cmd::Complete(reply)).is_ok());
     let mut system = data::System::default();
-    let mut current = 2usize;
-    let mut slots = read_slots().unwrap_or_else(metrics::defaults);
-    let mut engine = Engine::new(SCENES[current]).unwrap();
-    let (mut flip, mut interval, mut brightness) = (false, 1000u64, 40u8);
-    let (mut visible, mut inspect) = (true, false);
+    let Settings {
+        scene: mut current,
+        mut slots,
+        mut flip,
+        mut interval,
+        mut brightness,
+    } = settings::directory()
+        .map(|dir| Settings::load(&dir))
+        .unwrap_or_default();
+    let mut engine = SCENES
+        .get(current)
+        .and_then(|b| Engine::new(b).ok())
+        .or_else(|| settings::imported().and_then(|b| Engine::new(&b).ok()))
+        .unwrap_or_else(|| {
+            current = 2;
+            Engine::new(SCENES[2]).unwrap()
+        });
+    let mut startup = shell::startup();
+    let mut inspect = false;
+    let mut recovery = Recovery::default();
+    let mut resume = false;
     let (mut vendor, mut count) = (panel::vendor_running(), panel::count().ok());
     let (mut mode, mut busy, mut opening) = (Mode::Idle, false, false);
     let (mut pending_frame, mut tune) = (false, false);
@@ -112,16 +118,20 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
 
     loop {
         let mut force = false;
+        let mut dirty = false;
         let mut imported = None;
         let active = visible || mode == Mode::Live;
-        let wait = if active {
+        let mut wait = if active {
             next.saturating_duration_since(Instant::now())
         } else {
             Duration::from_secs(3600)
         };
+        if let Some(deadline) = recovery.deadline {
+            wait = wait.min(deadline.saturating_duration_since(Instant::now()));
+        }
         match rx.recv_timeout(wait) {
             Err(RecvTimeoutError::Disconnected) | Ok(Cmd::Quit) => break,
-            Err(RecvTimeoutError::Timeout) if !active => continue,
+
             Err(RecvTimeoutError::Timeout) => {}
             Ok(cmd) => {
                 if !matches!(
@@ -137,6 +147,15 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
                             Ok((frame, ms, closed)) => {
                                 if frame {
                                     sent += 1;
+                                    if mode == Mode::Live {
+                                        recovery.confirmed();
+                                        if resume {
+                                            vendor = false;
+                                            count = Some(1);
+                                            note = "Связь с панелью восстановлена".into();
+                                            resume = false;
+                                        }
+                                    }
                                     transfer_ms = Some(ms)
                                 }
                                 if mode == Mode::Once {
@@ -148,11 +167,20 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
                                 }
                             }
                             Err(e) => {
-                                mode = Mode::Idle;
+                                mode = recovery.failure(mode, Instant::now());
+                                pending_frame = false;
+                                tune = false;
+                                vendor = panel::vendor_running();
                                 note = e;
                                 count = panel::count().ok()
                             }
                         }
+                    }
+                    Cmd::Startup { enabled } => {
+                        if !shell::set_startup(enabled) {
+                            note = "Не удалось изменить автозапуск".into()
+                        }
+                        startup = shell::startup();
                     }
                     Cmd::Visible { value } => {
                         visible = value;
@@ -170,12 +198,7 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
                     }
                     Cmd::Layout { slots: ids } if metrics::valid(&ids) && mode == Mode::Idle => {
                         slots = ids;
-                        note = if save_slots(&slots).is_ok() {
-                            "Раскладка сохранена"
-                        } else {
-                            "Не удалось сохранить раскладку на диске"
-                        }
-                        .into();
+                        note = "Раскладка сохранена".into();
                         imported = Some((3, Engine::new(SCENES[3])));
                     }
                     Cmd::Scan => {
@@ -193,22 +216,30 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
                         let parsed = STANDARD
                             .decode(file)
                             .map_err(|_| "Файл повреждён".to_owned())
-                            .and_then(|b| Engine::new(&b));
+                            .and_then(|b| {
+                                let e = Engine::new(&b)?;
+                                settings::save("imported.cjtheme", &b)
+                                    .map_err(|_| "Не удалось сохранить файл темы".to_owned())?;
+                                Ok(e)
+                            });
                         imported = Some((4, parsed));
                     }
                     Cmd::Rate { ms } => {
-                        if matches!(ms, 250 | 500 | 1000 | 2000 | 5000) {
+                        if settings::valid_rate(ms) {
+                            dirty = ms != interval;
                             interval = ms;
                             next = Instant::now();
                         }
                     }
                     Cmd::Brightness { value } => {
+                        dirty = brightness != value;
                         brightness = value.clamp(1, 100);
                         if mode == Mode::Live {
                             tune = true
                         }
                     }
                     Cmd::Flip => {
+                        dirty = true;
                         flip = !flip;
                         force = true
                     }
@@ -220,6 +251,8 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
                         } else if count != Some(1) {
                             note = "Подключите одну панель TURZX".into()
                         } else {
+                            resume = false;
+                            recovery = Recovery::default();
                             mode = if matches!(cmd, Cmd::Once) {
                                 Mode::Once
                             } else {
@@ -230,7 +263,8 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
                             tune = true;
                         }
                     }
-                    Cmd::Stop if mode == Mode::Live => {
+                    Cmd::Stop if matches!(mode, Mode::Live | Mode::Waiting) => {
+                        recovery = Recovery::default();
                         mode = Mode::Stopping;
                     }
                     _ => {}
@@ -240,6 +274,7 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
         if let Some((id, result)) = imported {
             match result {
                 Ok(e) => {
+                    dirty = true;
                     current = id;
                     engine = e;
                     prefer_jpeg = false;
@@ -247,6 +282,27 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
                 }
                 Err(e) => note = e,
             }
+        }
+        if dirty
+            && (Settings {
+                scene: current,
+                slots: slots.clone(),
+                flip,
+                interval,
+                brightness,
+            })
+            .store()
+            .is_err()
+        {
+            note = "Не удалось сохранить настройки".into();
+        }
+        if mode == Mode::Waiting && recovery.deadline.is_some_and(|t| Instant::now() >= t) {
+            recovery.deadline = None;
+            resume = true;
+            opening = true;
+            tune = true;
+            force = true;
+            mode = Mode::Live;
         }
         if force || ((visible || mode == Mode::Live) && Instant::now() >= next) {
             let at = Instant::now();
@@ -313,6 +369,7 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
         if !busy && (pending_frame || tune || mode == Mode::Stopping) {
             let job = output::Transfer {
                 open: opening,
+                resume,
                 once: mode == Mode::Once,
                 close: mode == Mode::Stopping,
                 brightness: tune.then_some(brightness),
@@ -332,7 +389,7 @@ fn worker(rx: Receiver<Cmd>, events: EventLoopProxy<Notify>, shared: Shared, tx:
         let size = shared.lock().unwrap().frame.len();
         let state = json!({"name":engine.theme.name,"w":engine.theme.width,"h":engine.theme.height,
             "seq":sequence,"scene":current,"ms":interval,"brightness":brightness,"flip":flip,
-            "count":count,"vendor":vendor,"live":mode==Mode::Live,"sent":sent,"note":note,
+            "count":count,"vendor":vendor,"live":matches!(mode,Mode::Live|Mode::Waiting),"waiting":mode==Mode::Waiting || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
             "pending":mode==Mode::Once||mode==Mode::Stopping,"busy":busy,"sample":sample,"sampleUs":sample_us,
             "slots":slots,"bytes":size,"format":if prefer_jpeg{"JPEG"}else{"PNG"},"us":encode_us,
             "transfer":transfer_ms,"data":latest});
@@ -385,13 +442,18 @@ fn open(
     (web, ctx)
 }
 pub fn run() {
+    if !shell::first_instance() {
+        return;
+    }
+    let hidden = std::env::args_os().nth(1).is_some_and(|v| v == "--tray");
     let events = EventLoopBuilder::<Notify>::with_user_event().build();
     let area = events
         .primary_monitor()
         .map(|m| m.size().to_logical::<f64>(m.scale_factor()))
         .unwrap_or(tao::dpi::LogicalSize::new(1360., 800.));
     let window = WindowBuilder::new()
-        .with_title("CJGUN Display   /   0.1.0 alpha 4")
+        .with_title(shell::title())
+        .with_visible(!hidden)
         .with_theme(Some(tao::window::Theme::Dark))
         .with_inner_size(tao::dpi::LogicalSize::new(
             (area.width - 56.).clamp(780., 1220.),
@@ -413,9 +475,14 @@ pub fn run() {
         let state = state.clone();
         move |win: &Window| open(win, dir.clone(), state.clone(), tx.clone(), proxy.clone())
     };
-    let mut browser = Some(make(&window));
+    let tray = shell::attach(window.hwnd() as _);
+    if hidden && !tray {
+        window.set_visible(true)
+    }
+    let visible = !hidden || !tray;
+    let mut browser = visible.then(|| make(&window));
     let feedback = tx.clone();
-    std::thread::spawn(move || worker(rx, proxy, state, feedback));
+    std::thread::spawn(move || worker(rx, proxy, state, feedback, visible));
     events.run(move |e, _, flow| {
         *flow = ControlFlow::Wait;
         match e {
@@ -423,6 +490,9 @@ pub fn run() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if tray {
+                    shell::detach(window.hwnd() as _)
+                }
                 let _ = tx.try_send(Cmd::Quit);
                 *flow = ControlFlow::Exit;
             }
@@ -438,9 +508,12 @@ pub fn run() {
             } => {
                 if window.is_minimized() {
                     if browser.take().is_some() {
+                        if tray {
+                            window.set_visible(false)
+                        }
                         let _ = tx.try_send(Cmd::Visible { value: false });
                     }
-                } else if browser.is_none() {
+                } else if browser.is_none() && window.is_visible() {
                     browser = Some(make(&window));
                     let _ = tx.try_send(Cmd::Visible { value: true });
                 }

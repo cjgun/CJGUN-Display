@@ -11,7 +11,11 @@ mod nvml;
 #[cfg(windows)]
 mod output;
 mod panel;
+mod recovery;
 mod render;
+mod settings;
+#[cfg(windows)]
+mod shell;
 mod theme;
 use render::Engine;
 use std::time::Instant;

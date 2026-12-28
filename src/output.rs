@@ -9,6 +9,7 @@ use std::time::Instant;
 
 pub struct Transfer {
     pub open: bool,
+    pub resume: bool,
     pub once: bool,
     pub close: bool,
     pub brightness: Option<u8>,
@@ -19,17 +20,22 @@ pub fn spawn(done: impl Fn(Reply) -> bool + Send + 'static) -> SyncSender<Transf
     let (tx, rx) = sync_channel::<Transfer>(1);
     std::thread::spawn(move || {
         let mut device = None;
+        let mut identity = None;
         while let Ok(job) = rx.recv() {
             let result = (|| {
                 if job.close {
                     device = None;
+                    identity = None;
                     return Ok((false, 0, true));
                 }
                 if job.open {
+                    if !job.resume {
+                        identity = None;
+                    }
                     if panel::vendor_running() {
                         return Err("Сначала закройте TURZX".into());
                     }
-                    device = Some(Panel::open()?);
+                    device = Some(Panel::open(&mut identity)?);
                 }
                 let dev = device.as_mut().ok_or("Панель не подключена")?;
                 let start = Instant::now();
@@ -41,6 +47,9 @@ pub fn spawn(done: impl Fn(Reply) -> bool + Send + 'static) -> SyncSender<Transf
                 }
                 Ok((job.frame.is_some(), start.elapsed().as_millis(), false))
             })();
+            if job.once {
+                identity = None;
+            }
             if job.once || result.is_err() {
                 device = None;
             }
