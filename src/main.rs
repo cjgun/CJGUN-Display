@@ -23,6 +23,8 @@ mod output;
 mod panel;
 mod recovery;
 mod render;
+#[cfg(any(feature = "video-probe", test))]
+mod selection;
 #[cfg(windows)]
 mod sensors;
 mod settings;

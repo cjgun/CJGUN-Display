@@ -9,6 +9,9 @@ pub enum OutputMode {
     #[default]
     Still,
     Auto,
+    Nvidia,
+    Amd,
+    Intel,
     Cpu,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,11 +42,13 @@ pub enum Background {
     #[default]
     Theme,
     Aurora,
+    Contour,
     Movie,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Ready {
+    pub cached: bool,
     pub name: String,
     pub fps: u32,
 }

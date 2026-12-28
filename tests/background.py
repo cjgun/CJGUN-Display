@@ -26,7 +26,10 @@ def check(exe, profile, codec, fps, effect, output):
         guard = threading.Timer(45, process.kill)
         guard.start()
         try:
-            print(effect, json.loads(read()))
+            info = json.loads(read())
+            print(effect, info)
+            assert info['cached'] == (effect != 'movie'), 'Expected reuse on second launch'
+            assert 0 < info['fps'] <= fps
             with output.open('xb') as stream:
                 for i in range(60):
                     data = dict(time='12:34:11', date='28.12.2026', cpu=45+i%31,
@@ -53,7 +56,9 @@ if __name__ == '__main__':
     args.add_argument('encoder',type=Path)
     args.add_argument('clip',type=Path)
     args.add_argument('out',type=Path)
-    args.add_argument('--gpu',action='store_true')
+    modes = args.add_mutually_exclusive_group()
+    modes.add_argument('--gpu',action='store_true')
+    modes.add_argument('--vendor', choices=['amd','intel','nvidia'])
     a = args.parse_args()
     a.out.mkdir(exist_ok=False)
     with tempfile.TemporaryDirectory() as work:
@@ -61,6 +66,7 @@ if __name__ == '__main__':
         directory = root/'CJGUN'/'Display'
         directory.mkdir(parents=True)
         shutil.copyfile(a.clip, directory/'background.mp4')
-        for effect in ('movie','aurora'):
-            check(a.encoder.resolve(),root,'gpu' if a.gpu else 'cpu',
-                  30 if a.gpu else 15,effect,a.out/(effect+'.h264'))
+        for effect in ('movie','aurora','contour'):
+            codec = a.vendor or ('gpu' if a.gpu else 'cpu')
+            check(a.encoder.resolve(),root,codec,15 if codec == 'cpu' else 30,
+                  effect,a.out/(effect+'.h264'))

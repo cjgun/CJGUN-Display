@@ -17,6 +17,7 @@ pub struct Transfer {
     pub resume: bool,
     pub once: bool,
     pub close: bool,
+    pub release: bool,
     pub brightness: Option<u8>,
     pub frame: Option<Arc<Vec<u8>>>,
     pub video: Options,
@@ -26,6 +27,7 @@ pub struct Transfer {
 pub struct Status {
     pub fps: u32,
     pub encoder: String,
+    pub cached: bool,
     pub depth: u8,
     pub bytes: usize,
     pub fallback: String,
@@ -53,14 +55,22 @@ impl Session {
     fn video_frame(&mut self, job: &Transfer) -> Result<(Vec<u8>, bool), String> {
         let mut fallback = String::new();
         if self.encoder.is_none() {
-            if job.video.mode == OutputMode::Auto {
-                match Encoder::start(true, job.video.fps) {
+            if job.video.mode != OutputMode::Cpu {
+                match Encoder::start(job.video.mode, job.video.fps) {
                     Ok(enc) => self.encoder = Some(enc),
-                    Err(_) => fallback = "Аппаратное кодирование недоступно".into(),
+                    Err(_) => {
+                        let name = match job.video.mode {
+                            OutputMode::Nvidia => "NVIDIA",
+                            OutputMode::Amd => "AMD",
+                            OutputMode::Intel => "Intel",
+                            _ => "GPU",
+                        };
+                        fallback = format!("{name} недоступен. Вывод через CPU")
+                    }
                 }
             }
             if self.encoder.is_none() {
-                self.encoder = Some(Encoder::start(false, job.video.fps)?);
+                self.encoder = Some(Encoder::start(OutputMode::Cpu, job.video.fps)?);
             }
             self.status.fallback = fallback;
         }
@@ -80,7 +90,7 @@ impl Session {
             Err(e) if enc.hw => {
                 self.end()?;
                 self.status.fallback = format!("{e}. Переход на CPU");
-                let mut cpu = Encoder::start(false, job.video.fps.min(15))?;
+                let mut cpu = Encoder::start(OutputMode::Cpu, job.video.fps.min(15))?;
                 let packet = cpu.frame(job.sample.as_ref().clone())?;
                 self.encoder = Some(cpu);
                 init = true;
@@ -89,7 +99,8 @@ impl Session {
             Err(e) => return Err(e),
         };
         let enc = self.encoder.as_ref().unwrap();
-        self.status.encoder = enc.ready.name.clone();
+        self.status.encoder.clone_from(&enc.ready.name);
+        self.status.cached = enc.ready.cached;
         self.status.fps = enc.ready.fps;
         self.status.bytes = packet.len();
         self.previous = Some(job.sample.clone());
@@ -186,8 +197,12 @@ pub fn spawn(done: impl Fn(Reply) -> bool + Send + 'static) -> SyncSender<Transf
         let mut session = Session::default();
         let mut identity = None;
         while let Ok(job) = rx.recv() {
+            if job.open && job.resume {
+                let _ = session.end();
+                session = Session::default();
+            }
             let result = session.send(&job, &mut identity);
-            if job.close || job.once {
+            if (job.close && !job.release) || job.once {
                 identity = None;
             }
             if job.once || job.close || result.is_err() {

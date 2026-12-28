@@ -11,6 +11,10 @@ use windows_sys::Win32::{
 const TITLE: &str = "CJGUN Display   /   ";
 const NAME: &str = "CJGUN Display";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+static RESUMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn take_resume() -> bool {
+    RESUMED.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
 const TRAY: u32 = WM_APP + 911;
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
@@ -126,6 +130,9 @@ unsafe extern "system" fn handler(
     id: usize,
     created: usize,
 ) -> LRESULT {
+    if msg == WM_POWERBROADCAST && w == PBT_APMRESUMEAUTOMATIC as usize {
+        RESUMED.store(true, std::sync::atomic::Ordering::Release);
+    }
     if msg == TRAY {
         match l as u32 {
             WM_LBUTTONUP => restore(hwnd),

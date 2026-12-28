@@ -35,6 +35,7 @@ enum Cmd {
         file: String,
     },
     Scan,
+    Reconnect,
     Compact {
         enabled: bool,
     },
@@ -84,6 +85,7 @@ enum Notify {
 struct Preview {
     state: Vec<u8>,
     frame: Arc<Vec<u8>>,
+    thumbnail: Arc<Vec<u8>>,
 }
 type Shared = Arc<Mutex<Preview>>;
 
@@ -140,6 +142,7 @@ fn worker(
     let mut rate_count = 0u32;
     let mut rate = 0.0;
     let mut quitting = false;
+    let mut preview_due = Instant::now();
     let mut mini = None;
     let mut small = None;
     let mut mini_key = None;
@@ -234,6 +237,9 @@ fn worker(
                                         "Панель подтвердила приём кадра"
                                     }
                                     .into()
+                                } else if mode == Mode::Releasing && closed {
+                                    mode = recovery.released(Instant::now());
+                                    note = "USB свободен. Повторное подключение через 10 с".into();
                                 } else if mode == Mode::Stopping && closed {
                                     mode = Mode::Idle;
                                     note = "USB освобождён".into()
@@ -306,6 +312,7 @@ fn worker(
                             inspect = false;
                             continue;
                         }
+                        force = true;
                         next = Instant::now();
                     }
                     Cmd::Inspect { enabled } => {
@@ -318,6 +325,12 @@ fn worker(
                         slots = ids;
                         note = "Раскладка сохранена".into();
                         imported = Some((3, Engine::new(crate::builtin(3, landscape).unwrap())));
+                    }
+                    Cmd::Reconnect if recovery.can_release(mode) && !resume => {
+                        mode = Mode::Releasing;
+                        note = "Освобождаю USB".into();
+                        pending_frame = false;
+                        tune = false;
                     }
                     Cmd::Scan => {
                         vendor = panel::vendor_running();
@@ -395,7 +408,7 @@ fn worker(
                             tune = true;
                         }
                     }
-                    Cmd::Stop if matches!(mode, Mode::Live | Mode::Waiting) => {
+                    Cmd::Stop if matches!(mode, Mode::Live | Mode::Waiting | Mode::Releasing) => {
                         recovery = Recovery::default();
                         mode = Mode::Stopping;
                     }
@@ -434,6 +447,12 @@ fn worker(
             .is_err()
         {
             note = "Не удалось сохранить настройки".into();
+        }
+        // Recreate stale USB and encoder handles only after any pending write.
+        if !busy && shell::take_resume() && recovery.wake(mode, Instant::now()) {
+            status = output::Status::default();
+            mode = Mode::Waiting;
+            note = "Возобновление работы панели".into();
         }
         if mode == Mode::Waiting && recovery.deadline.is_some_and(|t| Instant::now() >= t) {
             recovery.deadline = None;
@@ -506,19 +525,37 @@ fn worker(
                         flip,
                         e.screen_rgba(),
                     )));
-                    shared.lock().unwrap().frame = Arc::new(e.png());
+                    let image = Arc::new(e.png());
+                    let mut display = shared.lock().unwrap();
+                    display.frame = image.clone();
+                    display.thumbnail = image;
+                    drop(display);
                     sequence += 1;
                     if mode == Mode::Live || opening {
                         pending_frame = true;
                     }
                 }
                 encode_us = start.elapsed().as_micros();
-            } else if (!inspect || mode != Mode::Idle || force) && (engine.update(&latest) || force)
+            } else if (!inspect || mode != Mode::Idle || force)
+                && (force || status.fps == 0 || Instant::now() >= preview_due)
+                && (engine.update(&latest) || force)
             {
                 engine.prepare(flip);
                 match engine.packet(&mut prefer_jpeg) {
                     Ok(frame) => {
-                        shared.lock().unwrap().frame = Arc::new(frame);
+                        // Keep full size for USB, fallback and zoom. Limit duplicate
+                        // rendering while the encoder is producing its own frames.
+                        let thumb = if visible {
+                            engine.thumbnail().ok().map(Arc::new)
+                        } else {
+                            None
+                        };
+                        let mut display = shared.lock().unwrap();
+                        display.frame = Arc::new(frame);
+                        display.thumbnail = thumb.unwrap_or_else(|| display.frame.clone());
+                        drop(display);
+                        preview_due =
+                            Instant::now() + Duration::from_millis(if visible { 430 } else { 950 });
                         sequence += 1;
                         if (mode == Mode::Live && status.fps == 0) || opening {
                             pending_frame = true;
@@ -555,7 +592,7 @@ fn worker(
             tune = false;
             opening = false;
         }
-        if !busy && (pending_frame || tune || mode == Mode::Stopping) {
+        if !busy && (pending_frame || tune || matches!(mode, Mode::Stopping | Mode::Releasing)) {
             let job = output::Transfer {
                 compact,
                 small: if pending_frame && compact {
@@ -566,7 +603,8 @@ fn worker(
                 open: opening,
                 resume,
                 once: mode == Mode::Once,
-                close: mode == Mode::Stopping,
+                close: matches!(mode, Mode::Stopping | Mode::Releasing),
+                release: mode == Mode::Releasing,
                 brightness: tune.then_some(brightness),
                 video: if !compact
                     && mode == Mode::Live
@@ -577,7 +615,7 @@ fn worker(
                     Options::default()
                 },
                 sample: source.clone(),
-                frame: (pending_frame || mode == Mode::Stopping)
+                frame: (pending_frame || matches!(mode, Mode::Stopping | Mode::Releasing))
                     .then(|| shared.lock().unwrap().frame.clone()),
             };
             if output.send(job).is_err() {
@@ -595,7 +633,7 @@ fn worker(
         let shown = mini.as_ref().unwrap_or(&engine);
         let state = json!({"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
             "seq":sequence,"scene":current,"ms":interval,"brightness":brightness,"flip":flip,
-            "count":count,"vendor":vendor,"live":matches!(mode,Mode::Live|Mode::Waiting),"waiting":mode==Mode::Waiting || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
+            "count":count,"vendor":vendor,"canReconnect":recovery.can_release(mode)&&!resume,"live":matches!(mode,Mode::Live|Mode::Waiting|Mode::Releasing),"waiting":matches!(mode,Mode::Waiting|Mode::Releasing) || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
             "pending":mode==Mode::Once||mode==Mode::Stopping,"busy":busy,"sample":sample,"sampleUs":sample_us,
             "slots":slots,"bytes":if status.fps>0||compact{status.bytes}else{size},"format":if compact{"RGB565"}else if status.fps>0{"H.264"}else if prefer_jpeg{"JPEG"}else{"PNG"},"us":encode_us,
             "transfer":transfer_ms,"data":latest});
@@ -630,7 +668,7 @@ fn open(
                 "/app.js"=>{mime="text/javascript; charset=utf-8";body=Cow::Borrowed(include_bytes!("../ui/app.js"));}
                 "/RussoOne.ttf"=>{mime="font/ttf";body=Cow::Borrowed(include_bytes!("../ui/RussoOne.ttf"));}
                 "/state"=>{mime="application/json";let data=shared.lock().unwrap().state.clone();body=Cow::Owned(if data.is_empty(){b"{}".to_vec()}else{data})}
-                "/frame"=>{let v=shared.lock().unwrap();mime=if v.frame.first()==Some(&255){"image/jpeg"}else{"image/png"};let f=v.frame.clone();drop(v);body=Cow::Owned(f.as_ref().clone());}
+                "/frame"|"/preview"=>{let v=shared.lock().unwrap();let f=if req.uri().path()=="/preview"{v.thumbnail.clone()}else{v.frame.clone()};drop(v);mime=if f.first()==Some(&255){"image/jpeg"}else{"image/png"};body=Cow::Owned(f.as_ref().clone());}
                 _=>{status=404;body=Cow::Borrowed(b"");}
             }
             wry::http::Response::builder().status(status)
@@ -652,6 +690,21 @@ fn open(
                 }
             }
         }).build(window).expect("WebView2");
+    // Older runtimes can lack ICoreWebView2_19.
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    };
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+    unsafe {
+        if let Ok(core) = web
+            .controller()
+            .CoreWebView2()
+            .and_then(|v| v.cast::<ICoreWebView2_19>())
+        {
+            let _ = core.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+        }
+    }
     (web, ctx)
 }
 pub fn run() {

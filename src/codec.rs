@@ -1,5 +1,5 @@
 // Keep drivers outside the process that owns the USB handle.
-use crate::stream::{read_message, valid_frame, write_message, Ready};
+use crate::stream::{read_message, valid_frame, write_message, OutputMode, Ready};
 use std::{
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
@@ -22,12 +22,21 @@ impl Drop for Encoder {
     }
 }
 impl Encoder {
-    pub fn start(hw: bool, fps: u32) -> Result<Self, String> {
+    pub fn start(mode: OutputMode, fps: u32) -> Result<Self, String> {
+        let kind = match mode {
+            OutputMode::Still => return Err("Режим без кодировщика".into()),
+            OutputMode::Auto => "gpu",
+            OutputMode::Nvidia => "nvidia",
+            OutputMode::Amd => "amd",
+            OutputMode::Intel => "intel",
+            OutputMode::Cpu => "cpu",
+        };
+        let hw = mode != OutputMode::Cpu;
         let path = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("CJGUN-Video.exe");
         let mut child = Command::new(path)
-            .args(["--stream", if hw { "gpu" } else { "cpu" }, &fps.to_string()])
+            .args(["--stream", kind, &fps.to_string()])
             .creation_flags(0x08000000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -44,6 +53,7 @@ impl Encoder {
             rx,
             ready: Ready {
                 name: String::new(),
+                cached: false,
                 fps,
             },
             hw,
@@ -96,7 +106,7 @@ fn panel_test() {
     let cfg = settings::Settings::load(&settings::directory().unwrap());
     assert!(!cfg.compact);
     assert_eq!(cfg.scene, 1);
-    let mut enc = Encoder::start(false, 15).unwrap();
+    let mut enc = Encoder::start(OutputMode::Cpu, 15).unwrap();
     let mut readings = data::System::default();
 
     let mut current = readings.capture(true, true, true, false, false, false);

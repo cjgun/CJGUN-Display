@@ -160,6 +160,64 @@ impl Engine {
         self.last.clear();
     }
     #[cfg(any(feature = "video-probe", test))]
+    pub fn contour(&mut self, seconds: f32) {
+        // Native coordinates along the long and short edges. Only the
+        // narrow borders change. Keep the centre under measurements black.
+        let wide = self.theme.landscape();
+        let phase = seconds.rem_euclid(20.) * std::f32::consts::TAU / 20.;
+        let first = self.last.is_empty();
+        if first {
+            self.bg.fill(tiny_skia::Color::BLACK)
+        }
+        let dst = self.bg.data_mut();
+        for y in 0..1920 {
+            for side in 0..2 {
+                let t = if side == 0 {
+                    y as f32
+                } else {
+                    (1919 - y) as f32
+                };
+                let a = t * 0.0068 + phase * 2. + side as f32 * 1.94;
+                let b = t * 0.011 + phase * 3. + side as f32 * 0.69;
+                let c = t * 0.0038 + phase;
+                let base = 23. + 12. * a.sin() + 7. * b.sin();
+                let focus = 0.5 + 0.5 * (t * 0.010 + phase * 4.).sin();
+                let strength = 0.32 + 0.48 * focus;
+                let mut strip = [0f32; 108];
+                for lane in 0..8 {
+                    let k = lane as f32;
+                    let centre =
+                        base + 3.1 * k + 2.9 * k * (c + k * 0.13).cos() + 4. * (b + k * 0.3).sin();
+                    let peak = if lane == 0 { 146. } else { 46. - k * 4. };
+                    let start = (centre - 7.).max(0.) as usize;
+                    for (x, p) in strip.iter_mut().enumerate().skip(start).take(16) {
+                        let d = (x as f32 - centre).abs();
+                        let core = (1. - d * 0.64).max(0.);
+                        let halo = (1. - d / 7.).max(0.);
+                        *p += peak * (core * core + 0.14 * halo * halo);
+                    }
+                }
+                let pulse = ((t * 0.01309 + phase * 5.).cos().max(0.)).powi(12);
+                let tint = 0.5 + 0.5 * (a * 2. - phase).sin();
+                for (i, p) in strip.iter().enumerate() {
+                    let d = 1. - i as f32 / 108.;
+                    let glow = d * d * (12. + 21. * focus);
+                    let v = (*p * strength + glow) * (0.86 + 0.3 * pulse);
+                    let x = if side == 0 { i } else { 479 - i };
+                    let offset = 4 * if wide { x * 1920 + y } else { y * 480 + x };
+                    let line = if i == 5 || i == 6 { pulse * 125. } else { 0. };
+                    dst[offset..offset + 4].copy_from_slice(&[
+                        (v * 0.10 + line * 0.6) as u8,
+                        (v * (0.62 + 0.56 * tint) + line) as u8,
+                        (v * (1.15 - 0.44 * tint) + line) as u8,
+                        255,
+                    ]);
+                }
+            }
+        }
+        self.last.clear();
+    }
+    #[cfg(any(feature = "video-probe", test))]
     pub fn aurora(&mut self, seconds: f32) {
         let w = self.bg.width() as usize;
         let h = self.bg.height() as usize;
@@ -433,6 +491,25 @@ impl Engine {
         }
         bytes
     }
+    pub fn thumbnail(&self) -> Result<Vec<u8>> {
+        let mut pixels = Vec::with_capacity(240 * 960 * 3);
+        for rows in self.screen_rgba().chunks_exact(480 * 8) {
+            let (top, bottom) = rows.split_at(480 * 4);
+            for (a, b) in top.chunks_exact(8).zip(bottom.chunks_exact(8)) {
+                for c in 0..3 {
+                    pixels.push(
+                        ((a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16 + 2) >> 2)
+                            as u8,
+                    );
+                }
+            }
+        }
+        let mut jpeg = Vec::with_capacity(64000);
+        jpeg_encoder::Encoder::new(&mut jpeg, 88)
+            .encode(&pixels, 240, 960, jpeg_encoder::ColorType::Rgb)
+            .map_err(|e| e.to_string())?;
+        Ok(jpeg)
+    }
     pub fn jpeg(&self) -> Result<Vec<u8>> {
         let data = self.screen_rgba();
         for quality in [90, 78, 62] {
@@ -695,5 +772,50 @@ fn moving_layers_preserve_labels_and_rotate() {
     for (i, p) in ink {
         let j = 4 * i as usize;
         assert_eq!(&e.bg.data()[j..j + 4], &p)
+    }
+}
+
+#[test]
+fn preview_keeps_full_native_frame() {
+    let mut e = Engine::new(crate::builtin(1, true).unwrap()).unwrap();
+    e.update(&crate::data::sample(0));
+    e.prepare(true);
+    let old = e.packet_png();
+    let thumb = e.thumbnail().unwrap();
+    assert_eq!(&thumb[..2], &[255, 216]);
+    assert!(thumb.len() < old.len());
+    assert_eq!(old, e.packet_png());
+}
+
+#[test]
+fn contour_loops_without_covering_the_center() {
+    for wide in [false, true] {
+        let mut e = Engine::new(crate::builtin(3, wide).unwrap()).unwrap();
+        let ink = e.foreground(3);
+        e.contour(0.);
+        let a = e.bg.clone();
+        assert_eq!(a.pixel(a.width() / 2, a.height() / 2).unwrap().alpha(), 255);
+        let at = (a.width() * (a.height() / 2) + a.width() / 2) as usize * 4;
+        assert_eq!(&a.data()[at..at + 4], &[0, 0, 0, 255]);
+        e.contour(4.);
+        assert!(a.data() != e.bg.data());
+        e.contour(20.);
+        assert!(a.data() == e.bg.data());
+        if let Some(dir) = std::env::var_os("DISPLAY_LAYOUT_CHECK") {
+            let mut d = crate::data::sample(3);
+            d["time"] = serde_json::json!("12:42");
+            d["date"] = serde_json::json!("28.12.2026");
+            e.overlay(&ink);
+            e.update(&d);
+            std::fs::write(
+                std::path::Path::new(&dir).join(if wide {
+                    "contour-wide.png"
+                } else {
+                    "contour.png"
+                }),
+                e.png(),
+            )
+            .unwrap();
+        }
     }
 }

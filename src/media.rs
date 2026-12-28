@@ -1,5 +1,6 @@
 // Windows-only offline probe. No virtual monitor is installed and USB is never opened.
 use crate::{
+    selection::{unique, Id, Selection},
     video::{self, Trial, BYTES, FRAMES, HEIGHT, WIDTH},
     Engine, SCENES,
 };
@@ -39,7 +40,7 @@ fn cpu_ms() -> Result<f64> {
     }
     Ok((ticks(user) + ticks(kernel)) as f64 / 10000.)
 }
-unsafe fn encoders(hw: bool) -> Result<Vec<(String, IMFActivate)>> {
+unsafe fn encoders(hw: bool) -> Result<Vec<(Id, IMFActivate)>> {
     let mut list = Vec::new();
     if hw {
         if let Ok(dxgi) = CreateDXGIFactory1::<IDXGIFactory1>() {
@@ -62,7 +63,17 @@ unsafe fn encoders(hw: bool) -> Result<Vec<(String, IMFActivate)>> {
                 let id = desc.AdapterLuid;
                 let luid = [id.LowPart.to_le_bytes(), id.HighPart.to_le_bytes()].concat();
                 if let Ok(items) = enumerate(true, Some(&luid)) {
-                    list.extend(items.into_iter().map(|mft| (name.clone(), mft)));
+                    for mft in items {
+                        let encoder = encoder_name(&mft);
+                        let identity = Id {
+                            adapter: u64::from_le_bytes(luid.as_slice().try_into().unwrap()),
+                            vendor: desc.VendorId,
+                            device: desc.DeviceId,
+                            label: name.clone(),
+                            encoder,
+                        };
+                        list.push((identity, mft));
+                    }
                 }
             }
         }
@@ -75,10 +86,33 @@ unsafe fn encoders(hw: bool) -> Result<Vec<(String, IMFActivate)>> {
     if let Ok(items) = enumerate(hw, None) {
         for mft in items {
             if names.insert(encoder_name(&mft)) {
-                list.push((String::new(), mft));
+                let encoder = encoder_name(&mft);
+                let label = encoder.to_ascii_lowercase();
+                let vendor = if !hw {
+                    0
+                } else if label.contains("nvidia") {
+                    0x10de
+                } else if label.contains("amd") {
+                    0x1002
+                } else if label.contains("intel") {
+                    0x8086
+                } else {
+                    0
+                };
+                list.push((
+                    Id {
+                        adapter: 0,
+                        vendor,
+                        device: 0,
+                        label: String::new(),
+                        encoder,
+                    },
+                    mft,
+                ));
             }
         }
     }
+    unique(&mut list);
     Ok(list)
 }
 unsafe fn encoder_name(act: &IMFActivate) -> String {
@@ -309,10 +343,7 @@ unsafe fn worker(kind: &str, index: usize, out: Option<&std::ffi::OsStr>) -> Res
     let hw = kind == "gpu";
     let list = encoders(hw)?;
     let (adapter, act) = list.get(index).ok_or("encoder list changed")?;
-    let mut name = encoder_name(act);
-    if !adapter.is_empty() {
-        name = format!("{adapter} / {name}");
-    }
+    let name = adapter.title();
     let mft = act
         .ActivateObject::<IMFTransform>()
         .map_err(|e| format!("{name} activation {e}"))?;
@@ -328,9 +359,16 @@ unsafe fn worker(kind: &str, index: usize, out: Option<&std::ffi::OsStr>) -> Res
 }
 
 // Driver faults must not block other adapters or the software encoder.
-fn isolated(kind: &str, index: usize, out: Option<&std::ffi::OsStr>) -> Result<Trial> {
+fn isolated(
+    kind: &str,
+    index: usize,
+    out: Option<&std::ffi::OsStr>,
+    budget: Duration,
+) -> Result<Trial> {
+    use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.creation_flags(0x08000000);
     cmd.args(["--trial", kind, &index.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -339,7 +377,7 @@ fn isolated(kind: &str, index: usize, out: Option<&std::ffi::OsStr>) -> Result<T
         cmd.arg(dir);
     }
     let mut worker = cmd.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + budget;
     while worker.try_wait()?.is_none() {
         if Instant::now() >= deadline {
             let _ = worker.kill();
@@ -360,10 +398,13 @@ fn isolated(kind: &str, index: usize, out: Option<&std::ffi::OsStr>) -> Result<T
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 unsafe fn probe(args: &[std::ffi::OsString]) -> Result<()> {
+    if args.len() == 1 {
+        println!("CJGUN Video · Проверка кодировщиков. Для управления панелью откройте CJGUN-Display.exe.");
+    }
     let mode = args.get(1).and_then(|v| v.to_str()).unwrap_or("auto");
     if mode == "--stream" && args.len() == 4 {
         let side = args[2].to_str().ok_or("missing codec")?;
-        if !matches!(side, "gpu" | "cpu") {
+        if !matches!(side, "gpu" | "cpu" | "nvidia" | "amd" | "intel") {
             return Err("unknown encoder".into());
         }
         let rate: u32 = args[3].to_str().ok_or("missing rate")?.parse()?;
@@ -401,12 +442,18 @@ unsafe fn probe(args: &[std::ffi::OsString]) -> Result<()> {
             }
         };
         for index in 0..count {
-            match isolated(kind, index, out) {
+            match isolated(kind, index, out, Duration::from_secs(12)) {
                 Ok(result) => {
                     println!("{kind}-{index} {}", serde_json::to_string(&result)?);
                     results.push(result)
                 }
-                Err(e) => eprintln!("{kind}-{index} unavailable: {e}"),
+                Err(e) => {
+                    if mode != "auto" {
+                        eprintln!("{kind}-{index} unavailable: {e}")
+                    } else {
+                        println!("{kind}-{index} пропущен. Подробности в режиме all.")
+                    }
+                }
             }
         }
         if mode == "auto" && video::choose(&results).is_some_and(|(_, fps)| fps == 30) {
@@ -478,35 +525,114 @@ unsafe fn configure(
 }
 
 // The parent owns USB and timing. There is only one outstanding frame request.
+fn unix_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn cache_path(kind: &str) -> Option<String> {
+    let mut session = 0;
+    if unsafe {
+        windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
+            std::process::id(),
+            &mut session,
+        )
+    } == 0
+    {
+        return None;
+    }
+    Some(format!("encoder-{session}-{kind}.json"))
+}
+fn cached(file: &str, ids: &[Id], kind: &str) -> Option<Selection> {
+    let path = crate::settings::directory()?.join(file);
+    let bytes = crate::settings::read(&path, 64 * 1024)?;
+    let entry: Selection = serde_json::from_slice(&bytes).ok()?;
+    entry.valid(unix_time(), ids, kind).then_some(entry)
+}
 unsafe fn live(kind: &str, wanted: u32) -> Result<()> {
-    let hw = kind == "gpu";
+    let hw = kind != "cpu";
     let list = encoders(hw)?;
+    let ids: Vec<_> = list.iter().map(|(id, _)| id.clone()).collect();
+    let file = cache_path(kind);
+    let prior = file.as_ref().and_then(|f| cached(f, &ids, kind));
+    if let Some(entry) = prior {
+        let (id, act) = &list[entry.selected];
+        let attempt = act.ActivateObject::<IMFTransform>();
+        if let Ok(mft) = attempt {
+            let ready = crate::stream::Ready {
+                name: id.title(),
+                fps: wanted.min(entry.fps),
+                cached: true,
+            };
+            let mut announced = false;
+            let result = encode_live(mft, hw, ready, None, &mut announced);
+            let _ = act.ShutdownObject();
+            if result.is_err() {
+                let _ = crate::settings::save(file.as_ref().unwrap(), b"null");
+            }
+            if announced {
+                return result;
+            }
+        } else {
+            let _ = crate::settings::save(file.as_ref().unwrap(), b"null");
+        }
+    }
     let mut trials = vec![];
     let mut indices = vec![];
-    for index in 0..list.len() {
-        if let Ok(t) = isolated(kind, index, None) {
-            trials.push(t);
-            indices.push(index);
+    let started = Instant::now();
+    for (index, (id, _)) in list.iter().enumerate() {
+        if !id.matches(kind) {
+            continue;
+        }
+        let remaining = Duration::from_millis(4600).saturating_sub(started.elapsed());
+        if remaining < Duration::from_millis(200) {
+            break;
+        }
+        if let Ok(t) = isolated(
+            if hw { "gpu" } else { "cpu" },
+            index,
+            None,
+            remaining.min(Duration::from_millis(3200)),
+        ) {
+            if t.name == id.title() {
+                trials.push(t);
+                indices.push(index);
+            }
         }
     }
     let (best, rate) = video::choose(&trials).ok_or("no healthy encoder")?;
     let selected = indices[trials.iter().position(|v| std::ptr::eq(v, best)).unwrap()];
     let (_, act) = &list[selected];
-    let fps = wanted.min(rate);
     let mft = act.ActivateObject::<IMFTransform>()?;
-    let result = encode_live(
-        mft,
-        hw,
-        crate::stream::Ready {
-            name: best.name.clone(),
-            fps,
-        },
-    );
+    let ready = crate::stream::Ready {
+        name: best.name.clone(),
+        fps: wanted.min(rate),
+        cached: false,
+    };
+    let save = file.map(|name| {
+        (
+            name,
+            Selection {
+                version: env!("CARGO_PKG_VERSION").into(),
+                saved: unix_time(),
+                available: ids,
+                selected,
+                fps: rate,
+            },
+        )
+    });
+    let result = encode_live(mft, hw, ready, save, &mut false);
     let _ = act.ShutdownObject();
     result
 }
-
-unsafe fn encode_live(mft: IMFTransform, hw: bool, ready: crate::stream::Ready) -> Result<()> {
+unsafe fn encode_live(
+    mft: IMFTransform,
+    hw: bool,
+    ready: crate::stream::Ready,
+    save: Option<(String, Selection)>,
+    announced: &mut bool,
+) -> Result<()> {
     use crate::stream::{read_message, write_message, Snapshot};
     let mut rx = std::io::stdin().lock();
     let mut tx = std::io::stdout().lock();
@@ -514,6 +640,7 @@ unsafe fn encode_live(mft: IMFTransform, hw: bool, ready: crate::stream::Ready) 
     mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
     mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
     write_message(&mut tx, &serde_json::to_vec(&ready)?)?;
+    *announced = true;
     let mut ink = Vec::new();
     let mut movie = None;
     let mut engine = None;
@@ -554,6 +681,7 @@ unsafe fn encode_live(mft: IMFTransform, hw: bool, ready: crate::stream::Ready) 
         }
         match backdrop {
             crate::stream::Background::Theme => {}
+            crate::stream::Background::Contour => e.contour(frame as f32 / ready.fps as f32),
             crate::stream::Background::Aurora => e.aurora(frame as f32 / ready.fps as f32),
             crate::stream::Background::Movie => {
                 if movie.is_none() {
@@ -610,6 +738,13 @@ unsafe fn encode_live(mft: IMFTransform, hw: bool, ready: crate::stream::Ready) 
         }
         if !crate::stream::valid_frame(&bytes, frame == 0) {
             return Err("invalid Annex B packet".into());
+        }
+        if frame == 0 {
+            if let Some((file, entry)) = &save {
+                if let Ok(data) = serde_json::to_vec(entry) {
+                    let _ = crate::settings::save(file, &data);
+                }
+            }
         }
         write_message(&mut tx, &bytes)?;
         frame += 1;

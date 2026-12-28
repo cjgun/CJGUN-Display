@@ -39,7 +39,7 @@ pub fn valid_rate(ms: u64) -> bool {
 pub fn directory() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("CJGUN/Display"))
 }
-fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
+pub(crate) fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
     use io::Read;
     let mut bytes = Vec::new();
     fs::File::open(path)
@@ -114,6 +114,7 @@ fn profile_round_trip() {
     s.flip = true;
     s.black = true;
     s.video.background = crate::stream::Background::Aurora;
+    s.video.mode = crate::stream::OutputMode::Nvidia;
     s.landscape = true;
     write(&dir, "settings.json", &serde_json::to_vec(&s).unwrap()).unwrap();
     assert_eq!(Settings::load(&dir), s);

@@ -154,6 +154,7 @@ const videoOptions=s=>s.video||{mode:'still',fps:30};
 const sendOptions=options=>post('video',{options:{...videoOptions(view),...options}});
 all('[data-output]').forEach(b=>b.onclick=()=>sendOptions({mode:b.dataset.output}));
 all('[data-fps]').forEach(b=>b.onclick=()=>sendOptions({fps:Number(b.dataset.fps)}));
+$('encoderChoice').onchange=e=>sendOptions({mode:e.target.value});
 $('model').onchange=e=>post('compact',{enabled:e.target.value==='small'});
 $('pickMovie').onclick=()=>post('chooseMovie');
 $('backdrop').onchange=e=>sendOptions({background:e.target.value,mode:videoOptions(view).mode==='still'?'auto':videoOptions(view).mode});
@@ -161,6 +162,13 @@ $('transport').onclick=()=>selectTab('info');
 $('showPanel').onclick=()=>selectTab('screen');
 function info(s){
  const v=videoOptions(s),stream=s.stream||{},locked=!!(s.pending||s.live);
+ const manual=['amd','nvidia','intel'].includes(v.mode);
+ $('reconnect').hidden=!s.canReconnect;
+ $('deviceChoice').hidden=v.mode==='still';
+ $('encoderChoice').disabled=locked||v.mode==='still';
+ $('encoderChoice').value=v.mode==='still'?'auto':v.mode;
+ const deviceText=manual?$('encoderChoice').selectedOptions[0].textContent:'Авто';
+ document.querySelector('[data-output=auto] small').textContent='H.264 · '+deviceText;
  $('model').value=s.compact?'small':'large';
  $('model').disabled=locked||s.scene>=4;
  $('model').title=s.scene>=4?'Для смены панели выберите встроенную тему':'Модель панели';
@@ -169,19 +177,19 @@ function info(s){
  $('pickMovie').disabled=$('backdrop').disabled=locked;
  $('backdrop').value=v.background||'theme';
  $('movieOption').disabled=!s.hasMovie;
- put('movieHint',v.mode==='still'?'Движение доступно при выводе H.264. Выбор фона включит видео.':v.background==='movie'?'MP4 воспроизводится по кругу без звука. В окне виден статичный кадр темы.':v.background==='aurora'?'Анимация видна на панели. В окне остаётся статичный фон.':'MP4 без звука, до 128 МиБ. Размер 480 × 1920 или 1920 × 480.');
+ put('movieHint',v.mode==='still'?'Движение доступно при выводе H.264. Выбор фона включит видео.':v.background==='movie'?'MP4 воспроизводится по кругу без звука. В окне виден статичный кадр темы.':['aurora','contour'].includes(v.background)?'Анимация видна на панели. В окне остаётся статичный фон.':'MP4 без звука, до 128 МиБ. Размер 480 × 1920 или 1920 × 480.');
  all('[data-output]').forEach(b=>{
-   b.disabled=locked;b.setAttribute('aria-pressed',String(b.dataset.output===v.mode));
+   b.disabled=locked;b.setAttribute('aria-pressed',String(b.dataset.output===v.mode||(manual&&b.dataset.output==='auto')));
  });
  all('[data-fps]').forEach(b=>{
    b.disabled=locked||v.mode==='still';b.setAttribute('aria-pressed',String(Number(b.dataset.fps)===v.fps));
  });
- put('method',v.mode==='still'?'Отправлять изображение при изменении показаний. Подходит для спокойных тем.':v.mode==='auto'?'Сначала проверить видеокарты. Если они не справятся, перейти на CPU, затем на обычные кадры.':'Кодировать на процессоре. При ошибке вернуться к обычным кадрам.');
+ put('method',manual?'При недоступности выбранной видеокарты Display попробует CPU, затем обычные кадры.':v.mode==='still'?'Отправлять изображение при изменении показаний. Подходит для спокойных тем.':v.mode==='auto'?'Сначала проверить видеокарты. Если они не справятся, перейти на CPU, затем на обычные кадры.':'Кодировать на процессоре. При ошибке вернуться к обычным кадрам.');
  put('policy',locked?'Для изменения режима остановите вывод.':'Опрос датчиков настраивается отдельно.');
  put('actualRate',s.live&&!s.waiting&&s.actual?fmt(s.actual,' кадр/с',1):'-');
  put('usbTime',fmt(s.transfer,' мс'));
  list('details',[['Интерфейс',s.compact?'COM · 1A86 / 5722':'WinUSB · 1CBE / 0088'],['Найдено панелей',s.count??'-'],['Яркость',s.brightness+'%'],['Поворот',((s.w>s.h?90:0)+(s.flip?180:0))+'°'],['Разрешение USB',s.compact?s.w+' × '+s.h:'480 × 1920']]);
- list('cost',[['Формат',s.format],['Кодировщик',stream.encoder||'-'],['Частота потока',stream.fps?stream.fps+' кадр/с':'-'],['Очередь панели',stream.fps?stream.depth:'-'],[s.compact?'Записано кадров':'Подтверждено кадров',s.sent],['Размер кадра',fmt(s.bytes/1024,' КиБ',1)],['Опрос датчиков',fmt(s.sampleUs/1000,' мс',2)],['Интервал опроса',s.ms+' мс'],['Подготовка кадра',fmt((stream.fps?stream.encode_us:s.us)/1000,' мс',2)]]);
+ list('cost',[['Формат',s.format],['Кодировщик',stream.encoder||'-'],['Выбор',stream.fps?(stream.cached?'Из кэша':'После проверки'):'-'],['Частота потока',stream.fps?stream.fps+' кадр/с':'-'],['Очередь панели',stream.fps?stream.depth:'-'],[s.compact?'Записано кадров':'Подтверждено кадров',s.sent],['Размер кадра',fmt(s.bytes/1024,' КиБ',1)],['Опрос датчиков',fmt(s.sampleUs/1000,' мс',2)],['Интервал опроса',s.ms+' мс'],['Подготовка кадра',fmt((stream.fps?stream.encode_us:s.us)/1000,' мс',2)]]);
  put('diagnosis',s.compact?'Поддерживается USB35INCHIPSV2. Проверяйте изображение на экране.':stream.fallback||'Частота рассчитана по ответам USB. Время отрисовки на самой панели не измеряется.');
 }
 function selectTab(name){
@@ -212,9 +220,9 @@ function update(s){
  if(tab==='screen'){
   if(lastFrame!==s.seq){
    $('screen').classList.toggle('vertical',s.w<s.h);
-   $('frame').src='/frame?seq='+s.seq;
+   $('frame').src='/preview?seq='+s.seq;
    lastFrame=s.seq;
-   if($('large').open)$('bigFrame').src=$('frame').src;
+   if($('large').open)$('bigFrame').src='/frame?seq='+s.seq;
   }
   if(paintedSample!==prevSample){dashboard(s);paintedSample=prevSample}
  } else if(tab==='sensors'){rows()}else info(s);
@@ -267,7 +275,8 @@ window.refresh=async()=>{
  catch(e){put('note','Нет связи с приложением.');console.error(e)}
  finally{busy=false;if(again){again=false;window.refresh()}}
 };
-$('zoom').onclick=()=>{$('bigFrame').src=$('frame').src;$('large').showModal()};
+$('large').onclose=()=>$('bigFrame').removeAttribute('src');
+$('zoom').onclick=()=>{$('bigFrame').src='/frame?seq='+view.seq;$('large').showModal()};
 $('close').onclick=()=>$('large').close();
 $('large').onclick=e=>{if(e.target===$('large'))$('large').close()};
 all('[data-id]').forEach(el=>el.onclick=()=>post('scene',{id:Number(el.dataset.id)}));
@@ -275,6 +284,7 @@ $('rate').onchange=e=>post('rate',{ms:+e.target.value});
 $('brightness').oninput=e=>$('level').textContent=e.target.value+'%';
 $('brightness').onchange=e=>post('brightness',{value:+e.target.value});
 $('startup').onchange=e=>post('startup',{enabled:e.target.checked});
+$('reconnect').onclick=()=>post('reconnect');
 $('scan').onclick=()=>post('scan');
 $('orientation').onchange=e=>post('orientation',{landscape:e.target.value==='landscape'});
 $('black').onclick=()=>post('black',{enabled:!view.black});

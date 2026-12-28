@@ -63,13 +63,14 @@ DISPLAY_PROBE_MP4="$PWD/telemetry.mp4" cargo test --release --locked video_probe
 
 ## Проверка фонового видео без USB
 
-Для Windows есть tests/background.py. Нужен Python 3 и собранный CJGUN-Video.exe. Тест создаёт изолированный временный профиль только для дочернего процесса, получает по 60 кадров с фонами MP4 и «Сияние». Выходная папка должна быть новой. Для аппаратного теста добавьте --gpu. Пример с синтетическим источником и FFmpeg для проверки результата приведён ниже.
+Для Windows есть tests/background.py. Нужен Python 3 и собранный CJGUN-Video.exe. Тест создаёт изолированный временный профиль только для дочернего процесса, получает по 60 кадров с фонами MP4, «Сияние» и «Контур». Проверяет повторный выбор кодировщика из кэша. Выходная папка должна быть новой. Для аппаратного теста добавьте --gpu или укажите производителя через --vendor amd, --vendor intel либо --vendor nvidia. Пример с синтетическим источником и FFmpeg для проверки результата приведён ниже.
 
 ~~~sh
 ffmpeg -f lavfi -i testsrc2=s=480x1920:r=24:d=0.8 -an -c:v libx264 -pix_fmt yuv420p sample.mp4
 python tests/background.py CJGUN-Video.exe sample.mp4 output
 ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames output/movie.h264
 ffmpeg -v error -xerror -i output/aurora.h264 -f null -
+ffmpeg -v error -xerror -i output/contour.h264 -f null -
 ~~~
 
 ## Диагностика видеокодировщиков Windows
