@@ -24,9 +24,30 @@ pub struct Widget {
     pub color: Rgb,
     pub kind: Kind,
 }
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    Box,
+    Frame,
+    Ellipse,
+    Line,
+    Image,
+}
+
 #[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum Kind {
+    Graphic {
+        width: u16,
+        height: u16,
+        shape: Shape,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gradient: Option<Rgb>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset: Option<u8>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reverse: bool,
+    },
     Text {
         size: u16,
         align: u8,
@@ -87,6 +108,24 @@ impl Theme {
                     max_width,
                     ..
                 } => (6..=180).contains(&size) && align <= 2 && max_width <= 1920,
+                Kind::Graphic {
+                    width,
+                    height,
+                    shape,
+                    asset,
+                    gradient,
+                    ..
+                } => {
+                    width > 0
+                        && height > 0
+                        && x + width as u32 <= self.width
+                        && y + height as u32 <= self.height
+                        && if shape == Shape::Image {
+                            matches!(asset, Some(1..=16)) && gradient.is_none()
+                        } else {
+                            asset.is_none()
+                        }
+                }
                 Kind::Bar { width, height, .. } | Kind::Chart { width, height } => {
                     width > 0
                         && height > 0
@@ -131,6 +170,11 @@ pub fn load(bytes: &[u8]) -> Result<(Theme, Pixmap)> {
     let t: Theme =
         serde_json::from_slice(&read("theme.json", 65536)?).map_err(|_| "Ошибка в theme.json")?;
     t.validate()?;
+    check(
+        !t.widgets
+            .iter()
+            .any(|w| matches!(w.kind, Kind::Graphic { .. })),
+    )?;
     let png = read("background.png", 5 * 1024 * 1024)?;
     let bg = decode_png(&t, &png)?;
     Ok((t, bg))

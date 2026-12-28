@@ -420,12 +420,12 @@ function syncStudio(s){
 }
 const sensors={TIME:'Время',DATE:'Дата',DAY:'День недели',CPULOAD:'Загрузка CPU',GPULOAD:'Загрузка GPU',RAMLOAD:'ОЗУ',GPURAMLOAD:'Видеопамять',GPUTEMP:'Температура GPU',GPUPWR:'Мощность GPU',GPUCLOCK:'Частота GPU',GPUFAN:'Вентилятор GPU',RAM_GB:'Занято ОЗУ',GPURAM:'Занято VRAM',DOWNDSPEED:'Приём',UPSPEED:'Передача',CPUMODEL:'Процессор',GPUMODEL:'Видеокарта'};
 for(let i=0;i<8;i++){sensors['SLOT_'+i]='Датчик '+(i+1);sensors['CAP_'+i]='Подпись '+(i+1)}
-const kindNames={text:'Текст',chart:'График',ring:'Кольцо',bar:'Полоса'};
+const kindNames={graphic:'Графика',text:'Текст',chart:'График',ring:'Кольцо',bar:'Полоса'};
 const hex=c=>'#'+c.map(n=>n.toString(16).padStart(2,'0')).join('');
 const rgb=s=>s.slice(1).match(/../g).map(x=>parseInt(x,16));
 const typeOfLayer=l=>Object.keys(l.widget.kind)[0];
 const currentLayer=()=>layout?.layers[selection];
-const labelFor=l=>l.caption||sensors[l.widget.sensor]||l.widget.sensor;
+const labelFor=l=>({image:'Картинка',line:'Линия',box:'Прямоугольник',frame:'Рамка',ellipse:'Эллипс'})[l.widget.kind.graphic?.shape]||l.caption||sensors[l.widget.sensor]||l.widget.sensor;
 function drawStack(){
  const list=$('layerList'),scroll=list.scrollTop;
  put('layerCount',layout.layers.length);
@@ -470,13 +470,16 @@ function drawEditor(){
  if(!l)return;
  const w=l.widget,kind=typeOfLayer(l),props=w.kind[kind];
  all('[data-for]').forEach(label=>label.hidden=!label.dataset.for.split(' ').includes(kind));
+ $('source').closest('label').hidden=kind==='graphic';
+ $('color').closest('label').hidden=props.shape==='image';
+ $('font').querySelector('[value=custom]').disabled=![layout,loaded].some(d=>d?.layers.some(row=>row.font==='custom'));
  const options={...sensors};if(kind==='text')options.TEXT='Своя надпись';if(!options[w.sensor])options[w.sensor]=w.sensor;
  if(kind!=='text')for(const id of Object.keys(options))if(id!==w.sensor&&/^(CAP_|TIME|DAY|DATE|CPUMODEL|GPUMODEL)/.test(id))delete options[id];
  $('source').replaceChildren(...Object.entries(options).map(([id,label])=>new Option(label,id)));
  $('captionRow').hidden=l.caption==null;$('caption').value=l.caption||'';
  const values={source:l.caption!=null?'TEXT':w.sensor,posX:w.x,posY:w.y,alpha:l.opacity,color:hex(w.color),font:l.font,plot:l.plot,span:l.span,weight:l.weight,...props};
  if(props.track)values.track=hex(props.track);
- for(const [id,value] of Object.entries(values))$(id).value=typeof value==='boolean'?Number(value):value;
+ for(const [id,value] of Object.entries(values))if($(id))$(id).value=typeof value==='boolean'?Number(value):value;
  put('alphaValue',l.opacity+'%');limits()
 }
 function limits(){

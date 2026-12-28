@@ -39,10 +39,14 @@ async function clip(wide){
  const browser=await chromium.launch();
  try{
  const p=await browser.newPage({viewport:{width:1380,height:910},acceptDownloads:true});
- const errors=[];p.setDefaultTimeout(7500);
+ const errors=[];p.setDefaultTimeout(10000);
+ p.on('request',req=>{
+  const u=new URL(req.url());
+  if(['http:','https:'].includes(u.protocol)&&u.href!==process.env.EDITOR_URL)errors.push('Unexpected request '+u.origin)
+ });
  p.on('pageerror',err=>{errors.push(err.message);console.error(err.message)});
  p.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,125))});
- await p.goto('file://'+path.resolve(process.env.EDITOR||'constructor/index.html'));
+ await p.goto(process.env.EDITOR_URL||'file://'+path.resolve(process.env.EDITOR||'constructor/index.html'));
  const state=()=>p.evaluate(()=>({side,items:layers(),selected,busy,first:project.first}));
  const idle=async()=>{await p.waitForFunction(()=>project&&!busy);assert.equal(await p.locator('#status.bad').count(),0,await p.textContent('#status'))};
  const select=async(id,file)=>{await p.setInputFiles('#'+id,file);await idle()};
@@ -56,6 +60,16 @@ async function clip(wide){
  };
  await idle();await p.click('#play');await shot('constructor');
  assert.equal((await state()).items.length,16);await save('Vector.cjtheme');
+ await p.click('#page');await p.click('#spectrum');await idle();await save('Spectrum.cjtheme');
+ await p.click('#landscape');await idle();await shot('spectrum-wide');
+ await p.click('#library');assert.equal(await p.locator('#cards button').count(),8);await shot('library');
+ await p.click('[data-preset=temp]');assert.equal((await state()).selected.length,5);
+ await p.keyboard.press('Control+Shift+g');assert.equal((await state()).items.at(-1).group,undefined);
+ await p.click('#portrait');await idle();await select('file',path.join(target,'Spectrum.cjtheme'));
+ await p.click('#library');await p.click('[data-preset=cpu]');
+ assert.equal((await state()).selected.length,3);await p.keyboard.press('Control+z');
+ assert.deepEqual(await p.evaluate(()=>slots(project)),[1]);
+ await p.click('[data-index="4"] .item');await shot('spectrum');
  await p.click('#new');await idle();assert.equal((await state()).items.length,0);
  await add('chart');
  const w0=(await state()).items[0].widget;
@@ -85,12 +99,29 @@ async function clip(wide){
  await select('movieFile',path.join(target,'portrait.mp4'));
  await p.click('#landscape');await idle();await select('movieFile',path.join(target,'landscape.mp4'));
  await p.click('#portrait');await idle();await put('name','Тест подписи');
- await save('Sample.cjtheme');
+ await add('frame');await p.click('#gradient');await put('prop-weight',8);
+ await p.selectOption('#motion','pulse');await put('prop-period',1450);
+ assert.equal((await state()).items.at(-1).animation.period,1450);
+ await add('ellipse');await p.selectOption('#motion','blink');await put('prop-width',50);
+ await add('line');await put('prop-height',56);await p.check('#prop-reverse');
+ await add('caption');await put('prop-caption','Шрифт 12');await put('prop-y',356);
+ await p.setInputFiles('#typeFile','Cargo.toml');await p.waitForFunction(()=>!busy);assert.equal(await p.locator('#status.bad').count(),1);
+ await select('typeFile',process.env.TEST_FONT||'ui/RussoOne.ttf');
+ assert.equal(await p.inputValue('#prop-font'),'custom');
+ const png=await p.evaluate(async()=>{
+  const c=document.createElement('canvas');c.width=80;c.height=64;const g=c.getContext('2d');
+  g.fillStyle='#ff8055';g.fillRect(8,8,64,48);return c.toDataURL().split(',')[1]
+ });
+ await select('logoFile',{name:'mark.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
+ await put('prop-x',72);await put('prop-y',210);
+ await p.keyboard.press('Control+d');assert.deepEqual(await p.evaluate(()=>slots(project)),[0,1]);
+ await p.keyboard.press('Control+z');await save('Sample.cjtheme');
  await p.waitForTimeout(700);assert.equal(await p.textContent('#draft'),'Сохранено локально');
  const original=await state();
  await p.reload();await idle();assert.deepEqual((await state()).items,original.items);
  await p.click('#new');await idle();await select('file',path.join(target,'Sample.cjtheme'));
- assert.deepEqual((await state()).items,original.items);await save('Sample2.cjtheme',true);
+ assert.deepEqual((await state()).items,original.items);assert(await p.evaluate(()=>document.fonts.has(activeFace)));
+ await save('Sample2.cjtheme',true);
  assert.deepEqual(fs.readFileSync(path.join(target,'Sample2.cjtheme')),fs.readFileSync(path.join(target,'Sample.cjtheme')));
 
  console.log('Blank, drag, resize, group, undo, autosave, video, reopen OK');
@@ -120,6 +151,9 @@ async function clip(wide){
  if(fs.existsSync(path.join(target,'copy.cjtheme'))){
   await select('file',path.join(target,'copy.cjtheme'));
   assert.equal(await p.inputValue('#first'),'landscape');
+  assert.deepEqual(await p.evaluate(()=>slots(project)),[0,1]);
+  await p.click('#portrait');await idle();
+  assert.deepEqual((await state()).items,original.items);
   await save('from-windows.cjtheme')
  }
  assert.deepEqual(errors,[]);console.log('Constructor round trip OK')

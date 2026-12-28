@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 #![cfg_attr(any(not(windows), feature = "video-probe"), allow(dead_code))]
+mod assets;
 #[cfg(windows)]
 mod codec;
 mod compact;

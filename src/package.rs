@@ -13,7 +13,7 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 const MIB: u64 = 1024 * 1024;
-const MAX: u64 = 268 * MIB;
+const MAX: u64 = 304 * MIB;
 const VIDEO: u64 = 128 * MIB;
 const INVALID: &str = "Неверная структура .cjtheme";
 const IO: &str = "Ошибка чтения или записи темы";
@@ -83,6 +83,7 @@ struct Page {
 pub struct Package {
     meta: Manifest,
     pages: Vec<Page>,
+    assets: std::sync::Arc<crate::assets::Assets>,
     pub builtin: Option<usize>,
 }
 fn entry<R: Read + Seek>(z: &mut ZipArchive<R>, name: &str, limit: u64) -> Result<Vec<u8>> {
@@ -133,6 +134,7 @@ impl Package {
                 overlay: builtin.is_some(),
             },
             pages: vec![Page { side, layout, png }],
+            assets: Default::default(),
             builtin,
         })
     }
@@ -191,6 +193,7 @@ impl Package {
         let t = self.theme(page)?;
         let bg = theme::decode_png(&t, &page.png)?;
         let mut e = Engine::from_parts(t, bg);
+        e.assets = self.assets.clone();
         e.customize(Some(page.layout.design.clone()))?;
         Ok(e)
     }
@@ -222,11 +225,12 @@ impl Package {
                 && meta.videos.iter().all(|v| meta.layouts.contains(v))
                 && (meta.background == Background::Movie) == !meta.videos.is_empty()
                 && meta.background != Background::Bundle
-                && z.len() == 1 + 2 * meta.layouts.len() + meta.videos.len(),
+                && z.len() <= 24,
         )?;
         let mut book = Self {
             meta,
             pages: vec![],
+            assets: Default::default(),
             builtin: None,
         };
         for side in book.meta.layouts.iter().copied() {
@@ -240,6 +244,10 @@ impl Package {
             theme::decode_png(&t, &page.png)?;
             book.pages.push(page);
         }
+        let slots = book.slots();
+        check(z.len() == 1 + 2 * book.pages.len() + book.meta.videos.len() + slots.len())?;
+        book.assets =
+            crate::assets::Assets::load(slots, |name| entry(&mut z, name, crate::assets::LIMIT))?;
         for side in &book.meta.videos {
             let key = side.key();
             let mut f = z
@@ -324,6 +332,12 @@ impl Package {
         }
         pending
     }
+    fn slots(&self) -> std::collections::BTreeSet<u8> {
+        self.pages
+            .iter()
+            .flat_map(|p| crate::assets::slots(&p.layout.design))
+            .collect()
+    }
     fn write(&self, file: File, movies: &[PathBuf]) -> Result<()> {
         let mut z = ZipWriter::new(BufWriter::new(file));
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -343,6 +357,12 @@ impl Package {
                 &serde_json::to_vec(&page.layout).map_err(ioerr)?,
             )?;
             put(&format!("backgrounds/{k}.png"), &page.png)?;
+        }
+        for id in self.slots() {
+            put(
+                &crate::assets::path(id),
+                self.assets.bytes.get(&id).ok_or(INVALID)?,
+            )?;
         }
         check(self.meta.videos.len() == movies.len())?;
         for (side, path) in self.meta.videos.iter().zip(movies) {
@@ -404,6 +424,7 @@ impl Package {
         let package = Self {
             meta,
             pages,
+            assets: self.assets.clone(),
             builtin: None,
         };
         let tmp = path.with_extension(format!("cjtheme.{}.tmp", std::process::id()));

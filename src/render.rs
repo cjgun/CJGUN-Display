@@ -13,6 +13,8 @@ struct Glyph {
 }
 pub struct Engine {
     pub theme: Theme,
+    pub assets: std::sync::Arc<crate::assets::Assets>,
+    started: std::time::Instant,
     bg: Pixmap,
     black: bool,
     buf: Pixmap,
@@ -77,6 +79,8 @@ impl Engine {
     }
     pub fn from_parts(theme: Theme, bg: Pixmap) -> Self {
         Self {
+            assets: Default::default(),
+            started: std::time::Instant::now(),
             original: theme.widgets.clone(),
             design: None,
             fonts: HashMap::new(),
@@ -259,13 +263,17 @@ impl Engine {
             return Ok(());
         }
         if let Some(d) = &design {
-            if !d.valid(&self.theme) {
+            if !d.valid(&self.theme)
+                || crate::assets::slots(d)
+                    .iter()
+                    .any(|id| !self.assets.bytes.contains_key(id))
+            {
                 return Err("Проверьте размер и положение слоёв".into());
             }
             self.theme.widgets = d.layers.iter().map(|l| l.widget.clone()).collect();
             for layer in &d.layers {
                 let name = match layer.font {
-                    Face::Russo => continue,
+                    Face::Russo | Face::Custom => continue,
                     Face::Segoe => "segoeui.ttf",
                     Face::Mono => "consola.ttf",
                     Face::Bold => "arialbd.ttf",
@@ -308,6 +316,14 @@ impl Engine {
     }
     // Text is always the measured value. Only the gauges and graph position move.
     pub fn paint_sample(&mut self, d: &Value, fresh: bool, progress: f32) -> bool {
+        self.paint_at(
+            d,
+            fresh,
+            progress,
+            self.started.elapsed().as_millis() as u64,
+        )
+    }
+    fn paint_at(&mut self, d: &Value, fresh: bool, progress: f32, ms: u64) -> bool {
         let progress = progress.clamp(0., 1.);
         let mut sig = vec![];
         let mut seen = std::collections::HashSet::new();
@@ -315,6 +331,7 @@ impl Engine {
         for (i, w) in self.theme.widgets.iter().enumerate() {
             let value = data::value(d, &w.sensor);
             let item = match w.kind {
+                Kind::Graphic { .. } => String::new(),
                 Kind::Text { unit, .. } => self
                     .design
                     .as_ref()
@@ -346,6 +363,13 @@ impl Engine {
             };
             sig.push(item);
         }
+        if let Some(design) = &self.design {
+            for l in &design.layers {
+                if let Some(a) = l.animation {
+                    sig.push(((a.alpha(ms) * l.opacity as f32 * 2.55).round() as u8).to_string());
+                }
+            }
+        }
         if sig == self.last && !self.last.is_empty() {
             return false;
         }
@@ -374,17 +398,111 @@ impl Engine {
         }
         for (i, w) in self.theme.widgets.iter().enumerate() {
             let layer = self.design.as_ref().map(|d| &d.layers[i]);
-            let alpha = layer.map_or(255, |l| (l.opacity as u16 * 255 / 100) as u8);
+            let alpha = layer.map_or(255, |l| {
+                (l.opacity as f32 * 2.55 * l.animation.map_or(1.0, |a| a.alpha(ms))).round() as u8
+            });
             if alpha == 0 {
                 continue;
             }
             let face = layer.map_or(Face::Russo, |l| l.font);
-            let font = self.fonts.get(&face).unwrap_or(&self.font);
+            let font = if face == Face::Custom {
+                self.assets.font.as_ref()
+            } else {
+                self.fonts.get(&face)
+            }
+            .unwrap_or(&self.font);
             let (x, y, c) = (w.x as f32, w.y as f32, (w.color, alpha));
             let ratio = self.levels.get(&w.sensor).map_or(0., |(from, to)| {
                 (from + (to - from) * progress).round() / 100.
             });
             match w.kind {
+                Kind::Graphic {
+                    width,
+                    height,
+                    shape,
+                    asset,
+                    gradient,
+                    reverse,
+                } => {
+                    use crate::theme::Shape;
+                    let (width, height) = (width as f32, height as f32);
+                    let weight = layer.map_or(2., |l| l.weight as f32).min(width).min(height);
+                    if let Some(src) = asset.and_then(|id| self.assets.images.get(&id)) {
+                        let t = Transform::from_row(
+                            width / src.width() as f32,
+                            0.,
+                            0.,
+                            height / src.height() as f32,
+                            x,
+                            y,
+                        );
+                        let ink = PixmapPaint {
+                            opacity: alpha as f32 / 255.,
+                            quality: FilterQuality::Bilinear,
+                            ..Default::default()
+                        };
+                        self.buf.draw_pixmap(0, 0, src.as_ref(), &ink, t, None);
+                        continue;
+                    }
+                    let mut ink = paint(c);
+                    if let Some(end) = gradient {
+                        let color = |rgb: Rgb| Color::from_rgba8(rgb[0], rgb[1], rgb[2], alpha);
+                        if let Some(shader) = LinearGradient::new(
+                            Point::from_xy(x, y),
+                            Point::from_xy(x + width, y),
+                            vec![
+                                GradientStop::new(0., color(w.color)),
+                                GradientStop::new(1., color(end)),
+                            ],
+                            SpreadMode::Pad,
+                            Transform::identity(),
+                        ) {
+                            ink.shader = shader;
+                        }
+                    }
+                    let bounds = Rect::from_xywh(x, y, width, height).unwrap();
+                    let t = Transform::identity();
+                    let stroke = Stroke {
+                        width: weight,
+                        ..Default::default()
+                    };
+                    match shape {
+                        Shape::Box => self.buf.fill_rect(bounds, &ink, t, None),
+                        Shape::Frame => {
+                            if let Some(inner) = Rect::from_xywh(
+                                x + weight / 2.,
+                                y + weight / 2.,
+                                width - weight,
+                                height - weight,
+                            ) {
+                                self.buf.stroke_path(
+                                    &PathBuilder::from_rect(inner),
+                                    &ink,
+                                    &stroke,
+                                    t,
+                                    None,
+                                )
+                            } else {
+                                self.buf.fill_rect(bounds, &ink, t, None)
+                            }
+                        }
+                        Shape::Ellipse => {
+                            if let Some(p) = PathBuilder::from_oval(bounds) {
+                                self.buf.fill_path(&p, &ink, FillRule::Winding, t, None)
+                            }
+                        }
+                        Shape::Line => {
+                            let mut b = PathBuilder::new();
+                            let (top, bot) = (y + weight / 2., y + height - weight / 2.);
+                            b.move_to(x, if reverse { bot } else { top });
+                            b.line_to(x + width, if reverse { top } else { bot });
+                            if let Some(p) = b.finish() {
+                                self.buf.stroke_path(&p, &ink, &stroke, t, None)
+                            }
+                        }
+                        Shape::Image => {}
+                    }
+                }
                 Kind::Text {
                     size,
                     align,
@@ -413,7 +531,14 @@ impl Engine {
                     let dst = self.buf.data_mut();
                     for ch in s.chars() {
                         let g = self.cache.entry((face, size, ch)).or_insert_with(|| {
-                            let (m, alpha) = font.rasterize(ch, size as f32);
+                            let metrics = font.metrics(ch, size as f32);
+                            let (m, alpha) = if face == Face::Custom
+                                && (metrics.width > 512 || metrics.height > 512)
+                            {
+                                (Metrics::default(), vec![])
+                            } else {
+                                font.rasterize(ch, size as f32)
+                            };
                             Glyph { m, alpha }
                         });
                         let m = g.m;
@@ -1045,4 +1170,82 @@ fn literal_caption_paints_without_sensor_data() {
         height: 3,
     };
     assert!(e.customize(Some(d)).is_err());
+}
+
+#[test]
+fn graphic_motion_uses_elapsed_time_without_sensor_samples() {
+    use crate::{
+        studio::{Animation, Motion},
+        theme::Shape,
+    };
+    let mut e = Engine::new(crate::builtin(2, false).unwrap()).unwrap();
+    let mut d = Design::from_theme(&e.theme);
+    d.layers.truncate(1);
+    let l = &mut d.layers[0];
+    l.widget.x = 10;
+    l.widget.y = 10;
+    l.widget.color = [255, 0, 0];
+    l.widget.kind = Kind::Graphic {
+        shape: Shape::Box,
+        width: 200,
+        height: 100,
+        asset: None,
+        gradient: Some([0, 0, 255]),
+        reverse: false,
+    };
+    l.animation = Some(Animation {
+        mode: Motion::Blink,
+        period: 1000,
+    });
+    e.customize(Some(d.clone())).unwrap();
+    let v = serde_json::json!({});
+    assert!(e.paint_at(&v, false, 1., 0));
+    let px = |e: &Engine, x: usize| e.buf.pixels()[480 * 20 + x];
+    assert!(px(&e, 15).red() > 230 && px(&e, 204).blue() > 230);
+    assert!(!e.paint_at(&v, false, 1., 400));
+    assert!(e.paint_at(&v, false, 1., 500));
+    assert_eq!(e.bg.data(), e.buf.data());
+    assert!(e.paint_at(&v, false, 1., 1000));
+    d.layers[0].animation.as_mut().unwrap().mode = Motion::Pulse;
+    e.customize(Some(d.clone())).unwrap();
+    e.paint_at(&v, false, 1., 500);
+    assert!(px(&e, 15).red() > 55 && px(&e, 15).red() < 140);
+    d.layers[0].animation.as_mut().unwrap().period = 0;
+    assert!(e.customize(Some(d)).is_err());
+}
+
+#[test]
+fn image_layer_scales_and_respects_transparency() {
+    use crate::theme::Shape;
+    let mut e = Engine::new(crate::builtin(2, false).unwrap()).unwrap();
+    let mut d = Design::from_theme(&e.theme);
+    d.layers.truncate(1);
+    let l = &mut d.layers[0];
+    l.widget.x = 50;
+    l.widget.y = 50;
+    l.widget.kind = Kind::Graphic {
+        shape: Shape::Image,
+        width: 100,
+        height: 100,
+        asset: Some(1),
+        gradient: None,
+        reverse: false,
+    };
+    assert!(e.customize(Some(d.clone())).is_err());
+    let mut mark = Pixmap::new(12, 12).unwrap();
+    mark.fill_rect(
+        Rect::from_xywh(4., 4., 4., 4.).unwrap(),
+        &paint(([0, 255, 0], 255)),
+        Transform::identity(),
+        None,
+    );
+    e.assets = crate::assets::Assets::load([1].into(), |_| Ok(mark.encode_png().unwrap())).unwrap();
+    e.customize(Some(d.clone())).unwrap();
+    e.update(&serde_json::json!({}));
+    assert_eq!(e.buf.pixels()[480 * 100 + 100].green(), 255);
+    assert_eq!(e.bg.pixels()[480 * 60 + 60], e.buf.pixels()[480 * 60 + 60]);
+    if let Kind::Graphic { ref mut asset, .. } = d.layers[0].widget.kind {
+        *asset = Some(17)
+    }
+    assert!(!d.valid(&e.theme));
 }

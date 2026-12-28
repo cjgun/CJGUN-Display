@@ -5,11 +5,16 @@ const kind=l=>Object.keys(l.widget.kind)[0],props=l=>l.widget.kind[kind(l)];
 const style=widget=>({widget,opacity:100,font:'russo',plot:'line',weight:3,span:60});
 const sources={TIME:'Часы',DATE:'Дата',DAY:'День недели',CPULOAD:'Загрузка CPU',GPULOAD:'Загрузка GPU',RAMLOAD:'ОЗУ',GPURAMLOAD:'Видеопамять',GPUTEMP:'Температура GPU',GPUPWR:'Мощность GPU',GPUCLOCK:'Частота GPU',GPUFAN:'Вентилятор GPU',RAM_GB:'Занято ОЗУ',GPURAM:'Занято VRAM',DOWNDSPEED:'Приём',UPSPEED:'Передача',CPUMODEL:'Процессор',GPUMODEL:'Видеокарта'};
 for(let i=0;i<8;i++){sources['SLOT_'+i]='Датчик '+(i+1);sources['CAP_'+i]='Имя датчика '+(i+1)}
-const fonts={russo:'Russo',segoe:'"Segoe UI",sans-serif',bold:'Arial,sans-serif',mono:'Consolas,monospace'};
-const types={text:'Показатель',ring:'Кольцо',chart:'График',bar:'Шкала',caption:'Надпись'};
-const displayType=l=>l.caption!=null?'caption':kind(l);
-const label=l=>l.caption??(sources[l.widget.sensor]||l.widget.sensor);
+const fonts={custom:'CJTheme',russo:'Russo',segoe:'"Segoe UI",sans-serif',bold:'Arial,sans-serif',mono:'Consolas,monospace'};
+const shapes={box:'Фигура',frame:'Рамка',line:'Линия',ellipse:'Эллипс',image:'Логотип'};
+const types={...shapes,text:'Показатель',ring:'Кольцо',chart:'График',bar:'Шкала',caption:'Надпись'};
+const displayType=l=>props(l).shape||(l.caption!=null?'caption':kind(l));
+const label=l=>l.caption??(shapes[props(l).shape]||sources[l.widget.sensor]||l.widget.sensor);
 function makeLayer(type,x,y,source='CPULOAD',color='#4fe3ff',cfg={}){
+ if(Object.hasOwn(shapes,type)){
+  const graphic={shape:type,width:240,height:type==='line'?3:110,...cfg};
+  return style({sensor:'ART',x,y,color:rgb(color),kind:{graphic}})
+ }
  const track=[28,49,72];
  const k=type==='caption'?'text':type;
  const data={text:{size:type==='caption'?38:64,align:1,unit:true,max_width:400},ring:{radius:115,thickness:15,track,segments:40},chart:{width:350,height:120},bar:{width:350,height:22,track,reverse:false}}[k];
@@ -67,14 +72,38 @@ function normalize(l,fitText=false){
  }
  w.x=clamp(round(w.x),x0,x1);w.y=clamp(round(w.y),y0,y1)
 }
+function alphaAt(layer,t){
+ const a=layer.animation;if(!a)return 1;
+ const phase=(t*1000%a.period)/a.period;
+ return a.mode==='blink'?(phase<.5?1:0):.65+.35*Math.cos(phase*Math.PI*2)
+}
+function drawGraphic(l,k,x,y,col){
+ const {width:w,height:h}=k;
+ if(k.shape==='image'){
+  const img=decoded.get(project.assets[k.asset]);if(img)ctx.drawImage(img,x,y,w,h);
+  return
+ }
+ const pen=Math.min(l.weight,w,h);
+ if(k.gradient){
+  const g=ctx.createLinearGradient(x,y,x+w,y);g.addColorStop(0,col);g.addColorStop(1,hex(k.gradient));ctx.fillStyle=ctx.strokeStyle=g
+ }
+ ctx.lineWidth=pen;
+ switch(k.shape){
+  case 'ellipse':ctx.beginPath();ctx.ellipse(x+w/2,y+h/2,w/2,h/2,0,0,Math.PI*2);ctx.fill();break;
+  case 'frame':if(w<=pen||h<=pen)ctx.fillRect(x,y,w,h);else ctx.strokeRect(x+pen/2,y+pen/2,w-pen,h-pen);break;
+  case 'line':ctx.beginPath();ctx.moveTo(x,y+(k.reverse?h-pen/2:pen/2));ctx.lineTo(x+w,y+(k.reverse?pen/2:h-pen/2));ctx.stroke();break;
+  default:ctx.fillRect(x,y,w,h)
+ }
+}
 function paint(){
  sample=readings(at);
  ctx.clearRect(0,0,canvas.width,canvas.height);
  for(const l of layers()){
   if(!l.opacity)continue;
   const w=l.widget,k=props(l),{x,y}=w,col=hex(w.color),v=+value(w.sensor)||0,ratio=clamp(v/100,0,1);
-  ctx.globalAlpha=l.opacity/100;ctx.fillStyle=ctx.strokeStyle=col;
-  if(k.size){
+  ctx.globalAlpha=l.opacity/100*alphaAt(l,at);ctx.fillStyle=ctx.strokeStyle=col;
+  if(k.shape)drawGraphic(l,k,x,y,col);
+  else if(k.size){
    const info=textInfo(l);ctx.fillText(info.val,x-k.align*info.width/2,y)
   }else if(k.radius){
    const seg=k.segments||1,arc=(a,b,c)=>{ctx.beginPath();ctx.arc(x,y,k.radius-k.thickness/2,Math.PI*2*(a-.25),Math.PI*2*(b-.25));ctx.strokeStyle=c;ctx.stroke()};
