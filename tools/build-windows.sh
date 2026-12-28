@@ -10,9 +10,12 @@ host=$(rustc -vV | awk '/^host:/ { print $2 }')
 lld="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
 test -x "$lld"
 ln -sfn "$lld" "$bin/ld.lld"
-printf '#!/bin/sh\nexec "%s/ld.lld" "$@"\n' "$bin" > "$bin/ld"
-chmod +x "$bin/ld"
-export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-Clink-arg=-B$bin/"
+# System-wide MinGW installs can prefer the target-prefixed GNU ld over ld.
+# Select LLD explicitly and verify that the compiler driver can invoke it.
+ln -sfn ld.lld "$bin/x86_64-w64-mingw32-ld.lld"
+linker_version=$(x86_64-w64-mingw32-gcc -B"$bin/" -fuse-ld=lld -Wl,--version 2>&1)
+grep -E '^LLD ' <<< "$linker_version" || { echo "MinGW did not select LLD" >&2; exit 1; }
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-Clink-arg=-B$bin/ -Clink-arg=-fuse-ld=lld"
 if [[ "${1:-}" == "--video-probe" ]]; then
     cargo build --locked --release --target "$target" --features video-probe
     cp "$out/$target/release/cjgun-display.exe" "$out/CJGUN-Encoder-Probe.exe"
