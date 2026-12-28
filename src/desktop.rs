@@ -45,6 +45,13 @@ enum Cmd {
         key: String,
         design: Design,
     },
+    Pin {
+        position: usize,
+        id: usize,
+    },
+    Favorite {
+        position: usize,
+    },
     Cycle {
         cycle: Cycle,
     },
@@ -129,7 +136,7 @@ type Shared = Arc<Mutex<Preview>>;
 
 fn worker(
     rx: Receiver<Cmd>,
-    events: EventLoopProxy<Notify>,
+    notify: impl Fn() -> bool,
     shared: Shared,
     tx: SyncSender<Cmd>,
     mut visible: bool,
@@ -177,11 +184,16 @@ fn worker(
         video.background = Background::Theme;
     }
     let mut studio = Studio::load();
+    let profile = settings::directory();
+    let mut favorites = studio
+        .favorites
+        .cards(profile.as_deref(), &mut gallery.lock().unwrap());
+    let mut pin_event = (0u64, String::new());
     let mut editing = false;
     let mut confirming = false;
     let mut generation = 0u64;
     let mut revision = 0u64;
-    let mut key = studio::key(current, engine.theme.landscape());
+    let mut key = studio::design_key(current, slot, engine.theme.landscape());
     let mut base = engine
         .design
         .clone()
@@ -250,7 +262,7 @@ fn worker(
             && !confirming
             && matches!(mode, Mode::Idle | Mode::Live)
             && !resume
-            && studio.cycle.next(current).is_some();
+            && studio.cycle.enabled;
         if rotating {
             wait = wait.min(cycle_at.saturating_duration_since(Instant::now()));
         }
@@ -259,6 +271,7 @@ fn worker(
         }
         let mut requested = None;
         let mut automatic = false;
+        let mut favorite_pick = None;
         match rx.recv_timeout(wait) {
             Err(RecvTimeoutError::Disconnected) => break,
             Ok(Cmd::Quit) => {
@@ -403,6 +416,34 @@ fn worker(
                                 note = "Не удалось сохранить слои".into();
                             }
                         }
+                    }
+                    Cmd::Pin { position, id } if !compact && !editing && mode == Mode::Idle => {
+                        let mut pin = || -> Result<(), String> {
+                            let root = profile.as_ref().ok_or("Нет папки профиля")?;
+                            let mut changed = studio.clone();
+                            let mut g = gallery.lock().unwrap();
+                            changed.pin(root, &mut g, position, id, slot, package::video_check)?;
+                            changed
+                                .save()
+                                .map_err(|_| "Не удалось сохранить избранное")?;
+                            studio = changed;
+                            favorites = studio.favorites.cards(Some(root), &mut g);
+                            Ok(())
+                        };
+                        pin_event.0 += 1;
+                        pin_event.1 = pin().err().unwrap_or_default();
+                        cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
+                        note = if pin_event.1.is_empty() {
+                            "Избранное сохранено".into()
+                        } else {
+                            pin_event.1.clone()
+                        };
+                    }
+                    Cmd::Favorite { position }
+                        if !editing && matches!(mode, Mode::Idle | Mode::Live) && position < 4 =>
+                    {
+                        cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
+                        favorite_pick = Some(position);
                     }
                     Cmd::Cycle { cycle } if cycle.valid() => {
                         let mut changed = studio.clone();
@@ -766,7 +807,7 @@ fn worker(
         if let Some((path, wide)) = requested {
             let mut open = || -> Result<Option<(usize, Engine)>, String> {
                 let dir = settings::directory().ok_or("Нет папки профиля")?;
-                let pending = !slot.unwrap_or(true);
+                let pending = matches!(slot, Some(package::Slot::Import(false)));
                 let p = Package::stage(&dir, pending, &path, package::video_check)?;
                 if let Some(id) = p.builtin {
                     return Ok(Some((
@@ -775,7 +816,9 @@ fn worker(
                     )));
                 }
                 let e = p.engine(wide)?;
-                if !package::same_import(&dir, slot, pending) {
+                if matches!(slot, Some(package::Slot::Favorite(_)))
+                    || !package::same_import(&dir, slot, pending)
+                {
                     let mut changed = studio.clone();
                     for wide in [false, true] {
                         changed.designs.remove(&studio::key(SCENES.len(), wide));
@@ -783,7 +826,7 @@ fn worker(
                     changed.save().map_err(|_| "Не удалось сохранить профиль")?;
                     studio = changed;
                 }
-                slot = Some(pending);
+                slot = Some(pending.into());
                 video = p.options(video);
                 book = Some(p);
                 Ok(Some((SCENES.len(), e)))
@@ -807,18 +850,66 @@ fn worker(
                 }
             }
         }
+        let builtin_list = crate::favorites::Favorites::default();
+        let rotation = if compact {
+            &builtin_list
+        } else {
+            &studio.favorites
+        };
         if rotating
+            && studio.cycle.enabled
             && !editing
             && !confirming
             && imported.is_none()
+            && favorite_pick.is_none()
             && !quitting
             && !dirty
+            && !opening
+            && !resume
             && matches!(mode, Mode::Idle | Mode::Live)
             && Instant::now() >= cycle_at
         {
-            if let Some(id) = studio.cycle.next(current) {
-                automatic = true;
-                imported = Some((id, Engine::new(crate::builtin(id, landscape).unwrap())));
+            automatic = true;
+            favorite_pick = studio.cycle.following(rotation.position(current, slot));
+            cycle_at = Instant::now() + Duration::from_secs(studio.cycle.seconds);
+        }
+        if let Some(first) = favorite_pick {
+            let mut pos = first;
+            let attempts = if automatic {
+                studio.cycle.scenes.len()
+            } else {
+                1
+            };
+            for _ in 0..attempts {
+                if rotation.position(current, slot) == Some(pos) {
+                    break;
+                }
+                match rotation.open(profile.as_deref(), pos, landscape, compact) {
+                    Ok((id, e, package)) => {
+                        if automatic && e.theme.landscape() != landscape {
+                            note = format!("Тема {} пропущена: нет нужной ориентации", pos + 1);
+                            let Some(next) = studio.cycle.following(Some(pos)) else {
+                                break;
+                            };
+                            pos = next;
+                            continue;
+                        }
+                        if let Some((selected, p)) = package {
+                            video = p.options(video);
+                            slot = Some(selected);
+                            book = Some(p);
+                        }
+                        imported = Some((id, Ok(e)));
+                        break;
+                    }
+                    Err(err) => {
+                        note = format!("Избранное {}: {err}", pos + 1);
+                        let Some(next) = studio.cycle.following(Some(pos)) else {
+                            break;
+                        };
+                        pos = next;
+                    }
+                }
             }
         }
         if let Some((id, result)) = imported {
@@ -838,7 +929,7 @@ fn worker(
                     if id == SCENES.len() {
                         generation += 1;
                     }
-                    key = studio::key(id, engine.theme.landscape());
+                    key = studio::design_key(id, slot, engine.theme.landscape());
                     base = engine
                         .design
                         .clone()
@@ -1083,7 +1174,7 @@ fn worker(
         let clip=clip_source.as_ref().map(|(path,info)|json!({"id":clip_id,"name":path.file_name().unwrap_or_default().to_string_lossy(),"info":info}));
         let editor = editing
             .then(|| json!({"key":key,"clip":clip,"event":clip_event,"progress":job.as_ref().map(|j|j.percent()),"base":base,"design":engine.design,"revision":revision}));
-        let state = json!({"picked":picked,"paired":book.as_ref().is_some_and(Package::paired),"bundled":book.as_ref().is_some_and(Package::has_video),"generation":generation,"editor":editor,"cycle":studio.cycle,"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
+        let state = json!({"favorites":favorites,"activeFavorite":studio.favorites.position(current,slot),"pinEvent":pin_event,"picked":picked,"paired":book.as_ref().is_some_and(Package::paired),"bundled":book.as_ref().is_some_and(Package::has_video),"generation":generation,"editor":editor,"cycle":studio.cycle,"compact":compact,"hasMovie":has_movie,"black":black,"video":if compact{Options::default()}else{video},"stream":status,"actual":rate,"name":engine.theme.name,"w":shown.theme.width,"h":shown.theme.height,
             "seq":sequence,"scene":current,"ms":interval,"brightness":brightness,"flip":flip,
             "count":count,"vendor":vendor,"canReconnect":recovery.can_release(mode)&&!resume,"live":matches!(mode,Mode::Live|Mode::Waiting|Mode::Releasing),"waiting":matches!(mode,Mode::Waiting|Mode::Releasing) || (mode==Mode::Live && resume),"startup":startup,"sent":sent,"note":note,
             "pending":mode==Mode::Once||mode==Mode::Stopping,"busy":busy,"sample":sample,"sampleUs":sample_us,
@@ -1091,7 +1182,7 @@ fn worker(
             "transfer":transfer_ms,"data":latest});
         let bytes = serde_json::to_vec(&state).unwrap();
         shared.lock().unwrap().state = bytes;
-        if events.send_event(Notify::Update).is_err() {
+        if !notify() {
             break;
         }
     }
@@ -1235,7 +1326,14 @@ pub fn run() {
     let done = proxy.clone();
     let owner = window.hwnd() as isize;
     std::thread::spawn(move || {
-        worker(rx, proxy, state, feedback, visible, owner);
+        worker(
+            rx,
+            || proxy.send_event(Notify::Update).is_ok(),
+            state,
+            feedback,
+            visible,
+            owner,
+        );
         let _ = done.send_event(Notify::Done);
     });
     let mut closing = false;
@@ -1287,4 +1385,79 @@ pub fn run() {
             _ => {}
         }
     })
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "uses a disposable profile with four paired video themes and a two minute wall clock test"]
+fn windows_favorite_timer() {
+    let root = settings::directory().unwrap();
+    assert!(root.join("timer-test-only").is_file());
+    let shared = Shared::default();
+    let gallery = shared.lock().unwrap().gallery.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(12);
+    let feedback = tx.clone();
+    let state = shared.clone();
+    let (signal, updates) = std::sync::mpsc::channel();
+    let join = std::thread::spawn(move || {
+        worker(rx, || signal.send(()).is_ok(), state, feedback, true, 0)
+    });
+    let wait = |predicate: &dyn Fn(&serde_json::Value) -> bool, secs: u64| {
+        let end = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let time = end.saturating_duration_since(Instant::now());
+            assert!(!time.is_zero(), "timer stalled");
+            updates.recv_timeout(time).unwrap();
+            let state: serde_json::Value =
+                serde_json::from_slice(&shared.lock().unwrap().state).unwrap();
+            assert_eq!(state["live"], false);
+            if predicate(&state) {
+                return state;
+            }
+        }
+    };
+    wait(&|_| true, 15);
+    tx.send(Cmd::Confirming { enabled: true }).unwrap();
+    for (position, file) in ["Arena", "Orbit", "Prism", "City"].iter().enumerate() {
+        let id = gallery
+            .lock()
+            .unwrap()
+            .add(&root.join(format!("{file}-Live.cjtheme")))
+            .unwrap();
+        tx.send(Cmd::Pin { position, id }).unwrap();
+        let reply = wait(&|s| s["pinEvent"][0] == position + 1, 20);
+        assert_eq!(reply["pinEvent"][1], "");
+    }
+    tx.send(Cmd::Favorite { position: 0 }).unwrap();
+    wait(&|s| s["activeFavorite"] == 0, 10);
+    tx.send(Cmd::Cycle {
+        cycle: Cycle {
+            enabled: true,
+            seconds: 30,
+            scenes: vec![0, 1, 2, 3],
+        },
+    })
+    .unwrap();
+    wait(&|s| s["cycle"]["enabled"] == true, 10);
+    tx.send(Cmd::Confirming { enabled: false }).unwrap();
+    let start = Instant::now();
+    for (i, pos) in [0, 1, 2, 3, 0].into_iter().enumerate() {
+        let s = wait(&|s| s["activeFavorite"] == pos, 38);
+        assert_eq!(s["name"], s["favorites"][pos]["name"]);
+        assert_eq!(s["bundled"], true);
+        assert_eq!(s["video"]["background"], "bundle");
+        let elapsed = start.elapsed().as_secs_f64();
+        println!("slot {} at {:.2}s", pos + 1, elapsed);
+        assert!((elapsed - i as f64 * 30.).abs() < 4.);
+    }
+    tx.send(Cmd::Quit).unwrap();
+    join.join().unwrap();
+    let saved = Studio::load();
+    let settings = Settings::load(&root);
+    assert_eq!(
+        saved.favorites.position(settings.scene, settings.package),
+        Some(0)
+    );
+    assert_eq!(saved.cycle.seconds, 30);
+    assert!(saved.cycle.enabled);
 }

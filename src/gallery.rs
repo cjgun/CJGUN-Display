@@ -71,6 +71,7 @@ pub struct Gallery {
     cards: BTreeMap<usize, Card>,
     next: usize,
     skipped: usize,
+    covers: BTreeMap<usize, Card>,
 }
 impl Gallery {
     fn init(&mut self) -> Result<()> {
@@ -142,9 +143,34 @@ impl Gallery {
         self.cards.insert(id, card);
         Ok(id)
     }
+    pub fn source(&self, id: usize) -> Result<PathBuf> {
+        let c = self.cards.get(&id).ok_or(STALE)?;
+        self.path(id, c.images[0].is_none())
+    }
+    pub fn set_cover(&mut self, id: usize, p: &Package) -> Result<()> {
+        let mut c = Card::render(p, id, None)?;
+        if let Some(images) = c.info["images"].as_object_mut() {
+            for url in images.values_mut() {
+                *url = json!(url.as_str().unwrap().replace("/cover/", "/cover/pin-"));
+            }
+        }
+        self.covers.insert(id, c);
+        Ok(())
+    }
+    pub fn cover(&mut self, id: usize, root: &Path) -> Result<Value> {
+        if !self.covers.contains_key(&id) {
+            let p = Package::installed(root, Some(crate::favorites::cache(id)))?;
+            self.set_cover(id, &p)?;
+        }
+        Ok(self.covers[&id].info.clone())
+    }
     pub fn image(&self, key: &str) -> Option<Vec<u8>> {
         let (id, side) = key.split_once('/')?;
-        self.cards
+        let (cards, id) = match id.strip_prefix("pin-") {
+            Some(i) => (&self.covers, i),
+            None => (&self.cards, id),
+        };
+        cards
             .get(&id.parse().ok()?)?
             .images
             .get(side.parse::<usize>().ok()?)?

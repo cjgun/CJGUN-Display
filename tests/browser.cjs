@@ -31,6 +31,18 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
    case 'saveDesign':assert.equal(m.key,state.editor.key);state.editor.design=edits[m.key]=m.design;state.editor.revision=++revision;break;
    case 'cycle':state.cycle=m.cycle;break;
 
+   case 'pin':{
+    assert.equal(m.id,4);
+    state.favorites??=[0,1,2,3].map(builtin=>({builtin}));
+    state.favorites[m.position]={id:4,name:'Север • Flow',video:true,images:{landscape:'/cover/north/1',portrait:'/cover/north/0'}};
+    state.activeFavorite=state.scene<4?state.scene:null;
+    state.pinEvent=[1,''];break
+   }
+   case 'favorite':
+    if(state.favorites?.[m.position]?.video){
+     Object.assign(state,{activeFavorite:m.position,scene:4,name:'Север • Flow',seq:state.seq+1});break
+    }
+    m.id=m.position;
    case 'scene': Object.assign(state,{scene:m.id,name:['Магма','Север','Пульсар','Телеметрия'][m.id],seq:state.seq+1}); break;
    case 'layout':Object.assign(state,{scene:3,slots:m.slots,name:'Телеметрия',seq:state.seq+1});break;
    case 'black':state.black=m.enabled;state.seq++;break;
@@ -284,11 +296,23 @@ print(json.dumps({pathlib.Path(p).stem:json.loads(zipfile.ZipFile(p).read("theme
  Object.assign(state,{seq:state.seq+1,paired:false,live:true});await p.evaluate(()=>window.refresh());
  assert(await p.isDisabled('#orientation'));assert(await p.isDisabled('#export'));assert(!await p.isDisabled('#load'));
  await p.click('#load');await p.waitForSelector('#themeShot');assert(await p.isDisabled('#applyTheme'));assert(await p.isDisabled('#pickTheme'));
- await p.click('#galleryCycle');assert((await p.textContent('#cycleNote')).includes('из файла'));
+ await p.click('#galleryCycle');assert((await p.textContent('#cycleNote')).includes('В избранное'));assert(await p.isDisabled('#pinTheme'));
  assert.equal(await p.locator('#rotation input:checked').count(),3);
  await p.keyboard.press('Escape');await p.click('#cancelTheme');
  await p.click('[data-tab=info]');await p.click('#stopOutput');
  await p.waitForSelector('[data-output=still]:enabled');assert(!state.live);
+ await p.click('[data-tab=screen]');await p.click('#load');
+ await p.click('[data-theme-key="4"]');await p.click('#pinTheme');
+ assert.equal(await p.locator('#pinPlaces button').count(),4);
+ await p.screenshot({path:out+'/pin.png'});
+ await p.click('#pinPlaces button:nth-child(3)');
+ await p.waitForFunction(()=>view.pinEvent?.[0]===1);
+ await p.click('#cancelTheme');
+ assert((await p.textContent('[data-id="2"]')).includes('Север • Flow'));
+ await p.click('[data-id="2"]');await p.waitForSelector('[data-id="2"].active');
+ await p.screenshot({path:out+'/favorites.png'});
+ await p.click('#cycle');assert((await p.textContent('#rotation')).includes('Север • Flow'));
+ await p.keyboard.press('Escape');
  assert.deepEqual(errors,[]);
  console.log('app OK',sent.join(' '));
  if(process.env.SITE){

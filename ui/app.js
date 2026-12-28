@@ -201,7 +201,7 @@ let lastFrame=0,paintedSample;
 function update(s){
  if(!s.seq)return;
  const autoVideo=s.video?.background==='bundle'&&(view?.generation!==s.generation||view?.video?.background!=='bundle');
- view=s;syncStudio(s);syncGallery(s);
+ view=s;syncStudio(s);syncGallery(s);syncFavorites(s);pinStatus(s);
  if(autoVideo&&!editing){playing=true;syncMotion(true)}
  if(s.data.metrics)metricMap=s.data.metrics;
  if(pendingLayout&&s.scene===3&&s.slots?.every((id,i)=>draft[i]===id)){
@@ -244,12 +244,10 @@ function update(s){
  $('black').setAttribute('aria-pressed',String(s.scene<4&&!!s.black));
  $('large').classList.toggle('landscape',landscape&&!s.compact);
  put('angle',((landscape?90:0)+(s.flip?180:0))+'°');
- if(s.scene<4)all('.themes button:not([data-id="3"]) small').forEach(el=>text(el,s.w+' × '+s.h));
  $('rate').value=String(s.ms);
  if(document.activeElement!==$('brightness')){
   $('brightness').value=s.brightness;put('level',s.brightness+'%');
  }
- all('[data-id]').forEach(b=>b.classList.toggle('active',Number(b.dataset.id)===s.scene));
  put('startLabel',live?'Остановить':'Запустить');
  if($('start').classList.contains('stop')!==live||!$('start').firstElementChild.firstChild)$('start').firstElementChild.innerHTML=icon(live?'stop':'play');
  $('start').classList.toggle('stop',live);
@@ -280,7 +278,7 @@ $('large').onclose=()=>{$('bigFrame').removeAttribute('src');syncMotion(true)};
 $('zoom').onclick=e=>{if(clipTab&&clip&&e.target.closest('#bezel'))return;if(!playing&&!editing)$('bigFrame').src='/frame?seq='+view.seq;$('large').showModal();syncMotion(true)};
 $('close').onclick=()=>$('large').close();
 $('large').onclick=e=>{if(e.target===$('large'))$('large').close()};
-all('[data-id]').forEach(el=>el.onclick=()=>post('scene',{id:Number(el.dataset.id)}));
+all('[data-id]').forEach(el=>el.onclick=()=>view.compact?post('scene',{id:Number(el.dataset.id)}):post('favorite',{position:Number(el.dataset.id)}));
 $('rate').onchange=e=>post('rate',{ms:+e.target.value});
 $('brightness').oninput=e=>$('level').textContent=e.target.value+'%';
 $('brightness').onchange=e=>post('brightness',{value:+e.target.value});
@@ -294,7 +292,7 @@ $('eco').onclick=()=>post('minimize');
 let galleryTicket=0,pickVersion=0,awaitingFile=false;
 const desktopGallery=new ThemeGallery({
  action:'Выбрать тему',
- hint:'Выберите одну тему. Для смены по таймеру нажмите «Автосмена».',
+ hint:'Выберите тему и нажмите «★ В избранное».',
  blocked:()=>view.live?'Остановите вывод на панели, чтобы сменить тему или открыть файл.':view.pending?'Идёт обмен с панелью.':'',
  pick(){
   pickVersion=view.picked?.[0]||0;awaitingFile=true;
@@ -338,12 +336,80 @@ $('load').onclick=()=>{
  post('confirming',{enabled:true});
  desktopGallery.open(view.w>view.h?'landscape':'portrait');showThemes(true)
 };
+const builtins=new Map();
+const favoriteCards=s=>sceneTitles.map((name,i)=>{
+ const f=s.compact?null:s.favorites?.[i];
+ if(f&&f.builtin==null)return f;
+ const id=f?.builtin??i;
+ return {...builtins.get(id),name:sceneTitles[id],builtin:id}
+});
+const previewOf=card=>card.images?.landscape||card.images?.portrait;
+let favoriteSignature='';
+function syncFavorites(s){
+ const cards=favoriteCards(s);
+ const active=s.compact||!s.favorites?s.scene:s.activeFavorite;
+ const signature=JSON.stringify([cards,active,s.pending,s.waiting,s.pinEvent?.[0]]);
+ if(signature===favoriteSignature)return;
+ favoriteSignature=signature;
+ all('.themes [data-id]').forEach((el,i)=>{
+  const card=cards[i],src=previewOf(card);
+  el.classList.toggle('active',i===active);
+  el.setAttribute('aria-pressed',String(i===active));
+  el.disabled=!!(s.pending||s.waiting||card.missing);
+  el.title=card.name+' · '+(card.missing?'Откройте галерею для замены':'Выбрать тему');
+  const label=document.createElement('span'),sub=document.createElement('small');
+  label.className='favoriteLabel';
+  sub.textContent=(card.video?'Видео':card.builtin!=null?'Встроенная':'Из файла');
+  label.append(card.name,sub);
+  el.querySelector('span').replaceWith(label);
+  const art=el.querySelector('.art');
+  if(!src)art.replaceChildren();
+  else if(art.firstChild?.getAttribute('src')!==src){
+   const img=new Image();img.alt='';img.src=src;art.replaceChildren(img)
+  }
+ });
+}
 galleryData(false).then(({cards})=>{
- for(const card of cards.filter(c=>c.id<4)){
-  const img=new Image();img.alt='';img.src=card.images.landscape;
-  document.querySelector('[data-id="'+card.id+'"] .art')?.replaceChildren(img)
- }
+ for(const card of cards.filter(c=>c.id<4))builtins.set(card.id,card);
+ syncFavorites(view)
 }).catch(()=>{});
+const pinButton=document.createElement('button');
+pinButton.id='pinTheme';pinButton.textContent='★ В избранное';
+$('cancelTheme').before(pinButton);
+let pinPending=null;
+new MutationObserver(()=>pinStatus(view)).observe($('applyTheme'),{attributes:true,attributeFilter:['disabled']});
+function pinStatus(s){
+ if(pinPending!==null&&s.pinEvent&&s.pinEvent[0]!==pinPending){
+  pinPending=null;
+  if(desktopGallery.dialog.open){
+   desktopGallery.setBusy(false);
+   desktopGallery.message(s.pinEvent[1]||'Избранное сохранено. Выберите ещё тему или включите автосмену.',!!s.pinEvent[1])
+  }
+ }
+ pinButton.disabled=$('applyTheme').disabled||pinPending!==null
+}
+pinButton.onclick=()=>{
+ const card=desktopGallery.card;
+ if(!card||pinButton.disabled||$('applyTheme').disabled||view.live||view.pending)return;
+ put('pinTitle','Куда поставить «'+card.name+'»?');
+ $('pinPlaces').replaceChildren(...favoriteCards(view).map((old,i)=>{
+  const b=document.createElement('button'),title=document.createElement('span');
+  b.type='button';title.textContent=(i+1)+' · '+old.name;b.title=title.textContent;
+  const src=previewOf(old);
+  if(src){const img=new Image();img.src=src;img.alt='';b.append(img)}
+  b.append(title);
+  b.onclick=()=>{
+   if(pinPending!==null)return;
+   pinPending=view.pinEvent?.[0]||0;
+   $('pinDialog').close();
+   desktopGallery.setBusy(true,'Сохраняю избранное…');
+   pinButton.disabled=true;
+   post('pin',{position:i,id:card.id})
+  };
+  return b
+ }));
+ $('pinDialog').showModal()
+};
 $('export').onclick=()=>post('export');
 function ask(cmd){
  const approved=view.scene;post('confirming',{enabled:true});
@@ -416,18 +482,19 @@ function validateCycle(){
  put('cycleCount','Выбрано '+count+' из 4');
  $('cycleApply').disabled=!!error;
  $('cycleNote').classList.toggle('warn',!!error);
- put('cycleNote',error||(view.scene>=4?'Открыта тема из файла. Чтобы таймер заработал, выберите встроенную тему на вкладке «Панель».':'В редакторе и на темах из файлов таймер приостанавливается.'));
+ put('cycleNote',error||(view.compact?'Для панели 3,5″ используются встроенные темы.':'Замена карточки через «Галерея» → «★ В избранное». В редакторе таймер на паузе.'));
 }
 $('cycleDialog').oninput=validateCycle;
 $('cycle').onclick=galleryCycle.onclick=()=>{
  const c=view.cycle||cycleDefaults;
  $('seconds').value=c.seconds;$('cycleEnabled').checked=c.enabled;
- $('rotation').replaceChildren(...sceneTitles.map((name,i)=>{
+ $('rotation').replaceChildren(...favoriteCards(view).map(({name},i)=>{
     const row=document.createElement('label'),check=document.createElement('input');
     check.type='checkbox';check.checked=c.scenes.includes(i);check.value=i;
     const image=document.querySelector('[data-id="'+i+'"] .art img');
     if(image)row.append(image.cloneNode());
-    row.append(check,name);return row
+    const title=document.createElement('span');title.className='favoriteName';title.textContent=(i+1)+' · '+name;row.title=name;
+    row.append(check,title);return row
  }));
  put('cycleApply',desktopGallery.dialog.open?'Сохранить и закрыть галерею':'Сохранить');
  validateCycle();
@@ -478,10 +545,10 @@ function syncStudio(s){
  if(s.compact&&playing){playing=false;syncMotion()}
  const cycle=s.cycle||cycleDefaults;
  $('cycle').classList.toggle('active',cycle.enabled);
- const label=!cycle.enabled?'Автосмена':s.scene>=4?'Автосмена · пауза':'Автосмена · '+cycle.scenes.length;
+ const label=!cycle.enabled?'Автосмена':'Автосмена · '+cycle.scenes.length;
  put('cycle',label);
  text(galleryCycle,label);
- galleryCycle.title=$('cycle').title=cycle.enabled&&s.scene<4?'Каждые '+cycle.seconds+' с':'Настроить смену встроенных тем';
+ galleryCycle.title=$('cycle').title=cycle.enabled?'Каждые '+cycle.seconds+' с':'Настроить смену избранных тем';
  if(!playing&&!editing&&!$('motionLabel').classList.contains('warn'))put('motionLabel',effectName[s.video?.background||'theme']);
  const state=s.editor;
  if(!editing||!state)return;

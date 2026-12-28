@@ -14,6 +14,8 @@ mod data;
 #[cfg(windows)]
 mod desktop;
 #[cfg(any(test, windows))]
+mod favorites;
+#[cfg(any(test, windows))]
 mod gallery;
 #[cfg(windows)]
 mod host;

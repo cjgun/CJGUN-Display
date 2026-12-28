@@ -143,7 +143,7 @@ impl Job {
     }
     pub fn finish(
         &self,
-        slot: Option<bool>,
+        slot: Option<crate::package::Slot>,
         scene: usize,
         wide: bool,
         black: bool,
@@ -280,7 +280,7 @@ fn windows_edit_clip() {
     orig.export_edit(
         &next,
         &root,
-        Some(true),
+        Some(true.into()),
         4,
         false,
         &Studio::default(),

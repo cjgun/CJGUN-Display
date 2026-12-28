@@ -107,8 +107,29 @@ fn copy_video(mut src: impl Read, mut dst: impl Write, size: u64) -> Result<()> 
     check(copied + 12 == size)?;
     dst.flush().map_err(ioerr)
 }
-fn folder(root: &Path, slot: bool) -> PathBuf {
-    root.join(if slot { "package-b" } else { "package-a" })
+// Keep the two legacy import slots readable. Favorites use separate immutable
+// copies while pinned, so a rotation does not rewrite a video or the profile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Slot {
+    Import(bool),
+    Favorite(u8),
+}
+impl From<bool> for Slot {
+    fn from(value: bool) -> Self {
+        Self::Import(value)
+    }
+}
+impl Slot {
+    pub fn path(self, root: &Path) -> PathBuf {
+        folder(root, self).join("theme.cjtheme")
+    }
+}
+fn folder(root: &Path, slot: impl Into<Slot>) -> PathBuf {
+    match slot.into() {
+        Slot::Import(b) => root.join(if b { "package-b" } else { "package-a" }),
+        Slot::Favorite(id) => root.join(format!("favorite-{id}")),
+    }
 }
 impl Package {
     fn legacy(bytes: &[u8]) -> Result<Self> {
@@ -270,13 +291,13 @@ impl Package {
         }
         Ok(book)
     }
-    pub fn installed(dir: &Path, slot: Option<bool>) -> Result<Self> {
+    pub fn installed(dir: &Path, slot: Option<Slot>) -> Result<Self> {
         let path = slot
-            .map(|s| folder(dir, s).join("theme.cjtheme"))
+            .map(|s| s.path(dir))
             .unwrap_or_else(|| dir.join("imported.cjtheme"));
         Self::read(&path, None)
     }
-    pub fn movie_path(&self, dir: &Path, slot: bool, wide: bool) -> Result<PathBuf> {
+    pub fn movie_path(&self, dir: &Path, slot: impl Into<Slot>, wide: bool) -> Result<PathBuf> {
         let wanted = Side::from_wide(wide);
         let side = if self.meta.videos.contains(&wanted) {
             wanted
@@ -288,7 +309,7 @@ impl Package {
     // Write only to the inactive slot. The settings file is the commit point.
     pub fn stage(
         root: &Path,
-        slot: bool,
+        slot: impl Into<Slot>,
         src: &Path,
         validate: impl Fn(&Path) -> Result<()>,
     ) -> Result<Self> {
@@ -378,7 +399,7 @@ impl Package {
         &self,
         path: &Path,
         dir: &Path,
-        slot: Option<bool>,
+        slot: Option<Slot>,
         scene: usize,
         wide: bool,
         studio: &Studio,
@@ -390,7 +411,7 @@ impl Package {
         &self,
         path: &Path,
         dir: &Path,
-        slot: Option<bool>,
+        slot: Option<Slot>,
         scene: usize,
         wide: bool,
         studio: &Studio,
@@ -431,10 +452,11 @@ impl Package {
         let mut pages = Vec::new();
         for p in &self.pages {
             let mut layout = p.layout.clone();
-            if let Some(d) = studio
-                .designs
-                .get(&crate::studio::key(scene, p.side == Side::Landscape))
-            {
+            if let Some(d) = studio.designs.get(&crate::studio::design_key(
+                scene,
+                slot,
+                p.side == Side::Landscape,
+            )) {
                 layout.design = d.clone()
             }
             pages.push(Page {
@@ -477,7 +499,7 @@ impl Package {
 }
 pub fn active(
     dir: &Path,
-    slot: Option<bool>,
+    slot: Option<Slot>,
     scene: usize,
     wide: bool,
     black: bool,
@@ -489,7 +511,7 @@ pub fn active(
     }
 }
 
-pub fn same_import(root: &Path, old: Option<bool>, new: bool) -> bool {
+pub fn same_import(root: &Path, old: Option<Slot>, new: impl Into<Slot>) -> bool {
     fn compare(a: &Path, b: &Path) -> io::Result<bool> {
         let mut a = File::open(a)?;
         let mut b = File::open(b)?;
@@ -596,7 +618,7 @@ mod tests {
         );
         assert!(r.meta.overlay);
         Package::stage(&d, true, &target, |_| panic!()).unwrap();
-        assert!(same_import(&d, Some(false), true));
+        assert!(same_import(&d, Some(false.into()), true));
         fs::remove_dir_all(d).unwrap()
     }
     #[test]
@@ -634,7 +656,7 @@ mod tests {
             .export(
                 &next,
                 &d,
-                Some(true),
+                Some(true.into()),
                 4,
                 false,
                 &Studio::default(),
@@ -642,7 +664,10 @@ mod tests {
             )
             .unwrap();
         assert!(Package::stage(&d, false, &next, |_| Err("decode".into())).is_err());
-        assert_eq!(Package::installed(&d, Some(true)).unwrap().first(), true);
+        assert_eq!(
+            Package::installed(&d, Some(true.into())).unwrap().first(),
+            true
+        );
         assert_eq!(fs::read(&path).unwrap(), data);
         let again = Package::stage(&d, false, &next, |_| Ok(())).unwrap();
         assert!(!again.first());
@@ -705,7 +730,7 @@ mod tests {
     fn profile_remembers_selected_slot() {
         let mut s = Settings::default();
         s.scene = 4;
-        s.package = Some(false);
+        s.package = Some(false.into());
         s.video.background = Background::Bundle;
         let d = temp("profile");
         fs::write(d.join("settings.json"), serde_json::to_vec(&s).unwrap()).unwrap();
@@ -735,7 +760,7 @@ mod tests {
             .export(
                 &next,
                 &root,
-                Some(false),
+                Some(false.into()),
                 4,
                 true,
                 &Studio::default(),

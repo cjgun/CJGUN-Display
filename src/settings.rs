@@ -10,7 +10,7 @@ use std::{
 pub struct Settings {
     pub video: crate::stream::Options,
     pub scene: usize,
-    pub package: Option<bool>,
+    pub package: Option<crate::package::Slot>,
     pub brightness: u8,
     pub interval: u64,
     pub flip: bool,

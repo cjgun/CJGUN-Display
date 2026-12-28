@@ -143,14 +143,14 @@ impl Cycle {
                 .enumerate()
                 .all(|(i, id)| *id < crate::SCENES.len() && !self.scenes[..i].contains(id))
     }
-    pub fn next(&self, id: usize) -> Option<usize> {
-        if !self.enabled || id >= crate::SCENES.len() || !self.valid() {
+    pub fn following(&self, current: Option<usize>) -> Option<usize> {
+        if !self.enabled || !self.valid() {
             return None;
         }
         let pos = self
             .scenes
             .iter()
-            .position(|v| *v == id)
+            .position(|v| Some(*v) == current)
             .map_or(0, |i| (i + 1) % self.scenes.len());
         self.scenes.get(pos).copied()
     }
@@ -160,6 +160,8 @@ impl Cycle {
 pub struct Studio {
     pub designs: BTreeMap<String, Design>,
     pub cycle: Cycle,
+    #[cfg(any(test, windows))]
+    pub favorites: crate::favorites::Favorites,
 }
 impl Studio {
     pub fn load() -> Self {
@@ -167,6 +169,10 @@ impl Studio {
             .and_then(|d| crate::settings::read(&d.join("studio.json"), 1024 * 1024))
             .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
             .unwrap_or_default();
+        #[cfg(any(test, windows))]
+        if !s.favorites.valid() {
+            s.favorites = Default::default()
+        }
         if !s.cycle.valid() {
             s.cycle = Cycle::default()
         }
@@ -176,24 +182,32 @@ impl Studio {
         crate::settings::save("studio.json", &serde_json::to_vec(self)?)
     }
 }
+pub fn design_key(scene: usize, slot: Option<crate::package::Slot>, wide: bool) -> String {
+    if scene == crate::SCENES.len() {
+        if let Some(crate::package::Slot::Favorite(n)) = slot {
+            return format!("pin-{n}-{}", key(scene, wide));
+        }
+    }
+    key(scene, wide)
+}
 pub fn key(id: usize, wide: bool) -> String {
     format!("{id}-{}", if wide { "wide" } else { "vertical" })
 }
 
 #[test]
-fn cycle_is_bounded_and_skips_external_themes() {
+fn cycle_is_bounded_and_rejoins_from_an_unpinned_theme() {
     let mut c = Cycle::default();
-    assert_eq!(c.next(0), None);
+    assert_eq!(c.following(Some(0)), None);
     c.enabled = true;
     c.scenes = vec![2, 0, 3];
-    assert_eq!(c.next(2), Some(0));
-    assert_eq!(c.next(3), Some(2));
-    assert_eq!(c.next(1), Some(2));
-    assert_eq!(c.next(4), None);
+    assert_eq!(c.following(Some(2)), Some(0));
+    assert_eq!(c.following(Some(3)), Some(2));
+    assert_eq!(c.following(Some(1)), Some(2));
+    assert_eq!(c.following(None), Some(2));
     for ids in [vec![], vec![3], vec![2, 2], vec![2, 4]] {
         c.scenes = ids;
         assert!(!c.valid());
-        assert_eq!(c.next(0), None);
+        assert_eq!(c.following(Some(0)), None);
     }
 }
 #[test]

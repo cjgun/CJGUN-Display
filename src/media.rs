@@ -840,7 +840,8 @@ impl Animation {
             let mut movie_path = None;
             let next = if *scene == SCENES.len() {
                 let root = crate::settings::directory().ok_or("profile")?;
-                let slot = data["_package"].as_bool();
+                let slot = serde_json::from_value(data["_package"].clone())
+                    .map_err(|_| "bad package slot")?;
                 let p = crate::package::Package::installed(&root, slot)?;
                 if p.overlay() {
                     ink_scene = 0
